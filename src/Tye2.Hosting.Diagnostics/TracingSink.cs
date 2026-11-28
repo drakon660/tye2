@@ -8,6 +8,7 @@ using System.Threading;
 using Microsoft.Diagnostics.Tracing;
 using Microsoft.Extensions.Logging;
 using OpenTelemetry;
+using OpenTelemetry.Exporter;
 using OpenTelemetry.Resources;
 using OpenTelemetry.Trace;
 
@@ -33,7 +34,7 @@ namespace Tye2.Hosting.Diagnostics
                 return new NullDisposable();
             }
 
-            var (provider, activitySource) = tracing.Value;
+            var (provider, activitySource, drops) = tracing.Value;
             var activities = new Dictionary<string, ActivityItem>();
 
             void HandleEvent(TraceEvent traceEvent)
@@ -124,6 +125,7 @@ namespace Tye2.Hosting.Diagnostics
                                 item.EndTime = item.StartTime + duration;
 
                                 EmitSpan(activitySource, item);
+                                drops.CheckForDrops();
 
                                 activities.Remove(activityId);
                             }
@@ -178,6 +180,7 @@ namespace Tye2.Hosting.Diagnostics
                                 item.EndTime = item.StartTime + duration;
 
                                 EmitSpan(activitySource, item);
+                                drops.CheckForDrops();
 
                                 activities.Remove(activityId);
                             }
@@ -191,7 +194,7 @@ namespace Tye2.Hosting.Diagnostics
             }
 
             source.Dynamic.All += HandleEvent;
-            return new TracingSubscription(source, HandleEvent, activitySource, provider);
+            return new TracingSubscription(source, HandleEvent, activitySource, provider, drops);
         }
 
         internal static bool TryCreateActivity(IDictionary<string, object>[] arguments, [MaybeNullWhen(false)] out ActivityItem item)
@@ -321,7 +324,11 @@ namespace Tye2.Hosting.Diagnostics
             }
         }
 
-        private (TracerProvider Provider, ActivitySource Source)? CreateTracing(ReplicaInfo replicaInfo)
+        // Spans buffered per replica while the collector is slow. The OpenTelemetry default
+        // (2048) overflows on short bursts; drops beyond this are reported by SpanDropReporter.
+        internal const int MaxQueuedSpans = 16384;
+
+        private (TracerProvider Provider, ActivitySource Source, SpanDropReporter Drops)? CreateTracing(ReplicaInfo replicaInfo)
         {
             if (!TracingSupport.IsEnabled(_provider, () =>
             {
@@ -333,19 +340,28 @@ namespace Tye2.Hosting.Diagnostics
             var sourceName = $"Tye2.Diagnostics.{replicaInfo.Replica}";
             // Retain the deprecated Zipkin exporter for the existing --dtrace zipkin
             // contract. Moving to OTLP requires a separate endpoint/config migration.
-            var provider = Sdk.CreateTracerProviderBuilder()
+            // TracingSupport guarantees a configured endpoint.
+            var provider = BuildProvider(sourceName, replicaInfo.Service, _provider.Value!, out var processor);
+            return (provider, new ActivitySource(sourceName), new SpanDropReporter(_logger, replicaInfo.Replica, processor));
+        }
+
+        // The processor is built here, not by AddZipkinExporter, so its drop counters can be read.
+        // Added through the provider, it passes the provider (and its service resource) to the exporter.
+        internal static TracerProvider BuildProvider(string sourceName, string serviceName, string zipkinUrl,
+            out BatchActivityExportProcessor processor)
+        {
+            var exporter = new ZipkinExporter(new ZipkinExporterOptions
+            {
+                Endpoint = new Uri($"{zipkinUrl.TrimEnd('/')}/api/v2/spans"),
+            });
+            processor = new BatchActivityExportProcessor(exporter, maxQueueSize: MaxQueuedSpans,
+                scheduledDelayMilliseconds: 1000);
+            return Sdk.CreateTracerProviderBuilder()
                 .AddSource(sourceName)
                 .SetSampler(new AlwaysOnSampler())
-                .ConfigureResource(r => r.Clear().AddService(replicaInfo.Service))
-                .AddZipkinExporter(o =>
-                {
-                    // TracingSupport guarantees a configured endpoint.
-                    o.Endpoint = new Uri($"{_provider.Value!.TrimEnd('/')}/api/v2/spans");
-                    o.ExportProcessorType = ExportProcessorType.Batch;
-                    o.BatchExportProcessorOptions.ScheduledDelayMilliseconds = 1000;
-                })
+                .ConfigureResource(r => r.Clear().AddService(serviceName))
+                .AddProcessor(processor)
                 .Build();
-            return (provider, new ActivitySource(sourceName));
         }
 
         internal class ActivityItem
@@ -387,15 +403,17 @@ namespace Tye2.Hosting.Diagnostics
             private readonly Action<TraceEvent> _handler;
             private readonly ActivitySource _activitySource;
             private readonly TracerProvider _provider;
+            private readonly SpanDropReporter _drops;
             private int _disposed;
 
             public TracingSubscription(EventPipeEventSource source, Action<TraceEvent> handler,
-                ActivitySource activitySource, TracerProvider provider)
+                ActivitySource activitySource, TracerProvider provider, SpanDropReporter drops)
             {
                 _source = source;
                 _handler = handler;
                 _activitySource = activitySource;
                 _provider = provider;
+                _drops = drops;
             }
 
             public void Dispose()
@@ -408,6 +426,7 @@ namespace Tye2.Hosting.Diagnostics
                 _source.Dynamic.All -= _handler;
                 _activitySource.Dispose();
                 _provider.Dispose(); // Flush pending spans before ending the session.
+                _drops.ReportTotal();
             }
         }
 
