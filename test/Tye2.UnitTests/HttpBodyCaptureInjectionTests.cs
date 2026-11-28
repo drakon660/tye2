@@ -142,6 +142,61 @@ public class HttpBodyCaptureInjectionTests
         });
     }
 
+    [Theory]
+    [InlineData("service-hook")]
+    [InlineData(null)]
+    public void FailedRestageDoesNotReusePreviousLaunchHook(string? configured)
+    {
+        var environment = HttpBodyCaptureInjection.CreateEnvironment();
+        environment["TYE2_TRACE_HTTP_BODIES"] = "true";
+        if (configured != null) environment["DOTNET_STARTUP_HOOKS"] = configured;
+        var warnings = new List<string>();
+
+        // First launch stages successfully.
+        HttpBodyCaptureInjection.ResetStartupHooks(environment, configured);
+        HttpBodyCaptureInjection.Configure(environment, Project(), true, AppContext.BaseDirectory, warnings.Add,
+            _ => "first-launch-hook");
+        Assert.EndsWith("first-launch-hook", environment["DOTNET_STARTUP_HOOKS"]);
+
+        // Restart: staging fails, so capture is skipped and only the service's own hooks remain.
+        HttpBodyCaptureInjection.ResetStartupHooks(environment, configured);
+        HttpBodyCaptureInjection.Configure(environment, Project(), true, AppContext.BaseDirectory, warnings.Add,
+            _ => throw new IOException("staged copy does not match"));
+
+        Assert.Single(warnings);
+        if (configured == null) Assert.False(environment.ContainsKey("DOTNET_STARTUP_HOOKS"));
+        else Assert.Equal(configured, environment["DOTNET_STARTUP_HOOKS"]);
+    }
+
+    [Fact]
+    public void RepeatedLaunchesDoNotDuplicateHooks()
+    {
+        var environment = HttpBodyCaptureInjection.CreateEnvironment();
+        environment["TYE2_TRACE_HTTP_BODIES"] = "true";
+        environment["DOTNET_STARTUP_HOOKS"] = "service-hook";
+        for (var launch = 0; launch < 3; launch++)
+        {
+            HttpBodyCaptureInjection.ResetStartupHooks(environment, "service-hook");
+            HttpBodyCaptureInjection.Configure(environment, Project(), true, AppContext.BaseDirectory, _ => { },
+                _ => $"hook-{launch}");
+            Assert.Equal("service-hook" + Path.PathSeparator + $"hook-{launch}", environment["DOTNET_STARTUP_HOOKS"]);
+        }
+    }
+
+    [Fact]
+    public void StagerRepairsCorruptCopyWithUnchangedSource()
+    {
+        WithStagingRoot((source, cache) =>
+        {
+            var stager = new HttpDiagnosticsStager(cache);
+            var staged = stager.Stage(source);
+            File.WriteAllText(staged, "wrong version");
+
+            Assert.Equal(staged, stager.Stage(source));
+            Assert.Equal("first version", File.ReadAllText(staged));
+        });
+    }
+
     [Fact]
     public void LowercaseStartupHooksAreExtendedOnWindows()
     {

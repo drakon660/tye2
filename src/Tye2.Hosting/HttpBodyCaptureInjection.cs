@@ -11,6 +11,7 @@ namespace Tye2.Hosting;
 internal static class HttpBodyCaptureInjection
 {
     internal const string AssemblyName = "Tye2.Hosting.HttpDiagnostics";
+    internal const string StartupHooksVariable = "DOTNET_STARTUP_HOOKS";
     // Environment variable names compare the way the OS does: case-insensitively on Windows.
     internal static StringComparer NameComparer =>
         OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal;
@@ -31,12 +32,21 @@ internal static class HttpBodyCaptureInjection
         (bool.TryParse(value("TYE2_TRACE_HTTP_BODIES"), out var requests) && requests) ||
         (bool.TryParse(value("TYE2_TRACE_HTTP_RESPONSE_BODIES"), out var responses) && responses);
 
+    // Restore the service's own hooks before each launch, so capture is validated again and
+    // a failed staging check cannot leave a previous launch's hook path in use.
+    internal static void ResetStartupHooks(IDictionary<string, string> environment, string? configuredHooks)
+    {
+        if (configuredHooks == null)
+            environment.Remove(StartupHooksVariable);
+        else
+            environment[StartupHooksVariable] = configuredHooks;
+    }
+
     internal static void AppendHook(IDictionary<string, string> environment, string path)
     {
-        const string key = "DOTNET_STARTUP_HOOKS";
-        var existing = Value(environment, key);
+        var existing = Value(environment, StartupHooksVariable);
         if (!(existing ?? "").Split(Path.PathSeparator).Contains(path, StringComparer.Ordinal))
-            environment[key] = string.IsNullOrEmpty(existing) ? path : existing + Path.PathSeparator + path;
+            environment[StartupHooksVariable] = string.IsNullOrEmpty(existing) ? path : existing + Path.PathSeparator + path;
     }
 
     internal static void Configure(IDictionary<string, string> environment, RunInfo? runInfo, bool tracingEnabled,
@@ -79,32 +89,30 @@ internal static class HttpBodyCaptureInjection
     // other accounts: it lives in the per-user local application data folder (private to the
     // user on Windows, created with mode 0700 on Unix), never in a shared temp directory.
     // An existing copy is reused only if its content hash matches the source.
-    internal static string StageAssembly(string source, string? cacheRoot = null)
+    internal static string StageAssembly(string source, string? cacheRoot = null) =>
+        StageAssembly(source, cacheRoot, out _);
+
+    internal static string StageAssembly(string source, string? cacheRoot, out byte[] hash)
     {
         var bytes = File.ReadAllBytes(source);
-        var hash = SHA256.HashData(bytes);
+        hash = SHA256.HashData(bytes);
         var root = cacheRoot ?? DefaultCacheRoot();
         CreatePrivateDirectory(root);
         var directory = Path.Combine(root, Convert.ToHexString(hash));
         CreatePrivateDirectory(directory);
         var destination = Path.Combine(directory, AssemblyName + ".dll");
-        if (File.Exists(destination))
-        {
-            if (HasHash(destination, hash)) return destination;
-            File.Delete(destination); // Corrupt or tampered copy. Throws if it is in use.
-        }
+        var replaceExisting = File.Exists(destination);
+        if (replaceExisting && HasHash(destination, hash)) return destination;
 
         // Publish atomically so simultaneous replicas cannot load a partial copy.
         var temporary = Path.Combine(directory, Guid.NewGuid().ToString("N") + ".tmp");
         try
         {
             File.WriteAllBytes(temporary, bytes);
-            try { File.Move(temporary, destination); }
-            catch (IOException) when (File.Exists(destination))
+            try { File.Move(temporary, destination, overwrite: replaceExisting); }
+            catch (IOException) when (HasHash(destination, hash))
             {
-                // Another launcher won the race. Trust its copy only if the content matches.
-                if (!HasHash(destination, hash))
-                    throw new IOException($"Staged copy '{destination}' does not match its source.");
+                // Another launcher published a verified copy first.
             }
         }
         finally
@@ -137,6 +145,16 @@ internal static class HttpBodyCaptureInjection
             throw new IOException($"'{path}' must be a private directory (mode 0700).");
     }
 
-    private static bool HasHash(string path, byte[] expected) =>
-        SHA256.HashData(File.ReadAllBytes(path)).AsSpan().SequenceEqual(expected);
+    internal static bool HasHash(string path, byte[] expected)
+    {
+        try
+        {
+            using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read | FileShare.Delete);
+            return SHA256.HashData(stream).AsSpan().SequenceEqual(expected);
+        }
+        catch (IOException ex) when (ex is FileNotFoundException or DirectoryNotFoundException)
+        {
+            return false;
+        }
+    }
 }

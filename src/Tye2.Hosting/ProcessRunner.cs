@@ -243,13 +243,7 @@ namespace Tye2.Hosting
                 }
 
                 application.PopulateEnvironment(service, (k, v) => environment[k] = v);
-
-                ConfigureHttpBodyCapture(environment, service);
-
-                if (_options.ShouldDebugService(serviceName))
-                {
-                    HttpBodyCaptureInjection.AppendHook(environment, Path.Combine(AppContext.BaseDirectory, "Tye2.Hosting.Runtime.dll"));
-                }
+                var configuredStartupHooks = environment.GetValueOrDefault(HttpBodyCaptureInjection.StartupHooksVariable);
 
                 if (hasPorts)
                 {
@@ -316,22 +310,12 @@ namespace Tye2.Hosting
                         status.Bindings = ports.Select(p => new ReplicaBinding() { Port = p.Port, ExternalPort = p.ExternalPort, Protocol = p.Protocol }).ToList();
                     }
 
-                    // TODO clean this up.
-                    foreach (var env in environment)
-                    {
-                        copiedArgs = copiedArgs.Replace($"%{env.Key}%", env.Value);
-                    }
-
-                    _logger.LogInformation("Launching service {ServiceName}: {ExePath} {args}", replica, path, copiedArgs);
-
                     try
                     {
-                        service.Logs.OnNext($"[{replica}]:{path} {copiedArgs}");
                         var processSpec = new ProcessSpec
                         {
                             Executable = path,
                             WorkingDirectory = workingDirectory,
-                            Arguments = copiedArgs,
                             EnvironmentVariables = environment,
                             OutputData = data =>
                             {
@@ -427,6 +411,26 @@ namespace Tye2.Hosting
                             }
                         };
 
+                        void PrepareLaunch()
+                        {
+                            HttpBodyCaptureInjection.ResetStartupHooks(environment, configuredStartupHooks);
+                            ConfigureHttpBodyCapture(environment, service);
+
+                            if (_options.ShouldDebugService(serviceName))
+                            {
+                                HttpBodyCaptureInjection.AppendHook(environment, Path.Combine(AppContext.BaseDirectory, "Tye2.Hosting.Runtime.dll"));
+                            }
+
+                            var launchArgs = copiedArgs;
+                            foreach (var env in environment)
+                            {
+                                launchArgs = launchArgs.Replace($"%{env.Key}%", env.Value);
+                            }
+                            processSpec.Arguments = launchArgs;
+                            _logger.LogInformation("Launching service {ServiceName}: {ExePath} {args}", replica, path, launchArgs);
+                            service.Logs.OnNext($"[{replica}]:{path} {launchArgs}");
+                        }
+
                         if (_options.ShouldWatchService(serviceName) && (service.Description.RunInfo is ProjectRunInfo runInfo))
                         {
                             var projectFile = runInfo.ProjectFile.FullName;
@@ -437,7 +441,7 @@ namespace Tye2.Hosting
                             environment["DOTNET_WATCH"] = "1";
 
                             await new DotNetWatcher(_logger)
-                                .WatchAsync(processSpec, fileSetFactory, replica, status.StoppingTokenSource.Token);
+                                .WatchAsync(processSpec, fileSetFactory, replica, status.StoppingTokenSource.Token, PrepareLaunch);
                         }
                         else if (_options.ShouldWatchService(serviceName) && (service.Description.RunInfo is AzureFunctionRunInfo azureFunctionRunInfo) && !string.IsNullOrEmpty(azureFunctionRunInfo.ProjectFile))
                         {
@@ -449,10 +453,11 @@ namespace Tye2.Hosting
                             environment["DOTNET_WATCH"] = "1";
 
                             await new DotNetWatcher(_logger)
-                                .WatchAsync(processSpec, fileSetFactory, replica, status.StoppingTokenSource.Token);
+                                .WatchAsync(processSpec, fileSetFactory, replica, status.StoppingTokenSource.Token, PrepareLaunch);
                         }
                         else
                         {
+                            PrepareLaunch();
                             await ProcessUtil.RunAsync(processSpec, status.StoppingTokenSource.Token, throwOnError: false);
                         }
                     }
