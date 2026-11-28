@@ -11,17 +11,21 @@ namespace Tye2.Hosting;
 internal static class HttpBodyCaptureInjection
 {
     internal const string AssemblyName = "Tye2.Hosting.HttpDiagnostics";
-    // Windows treats environment variable names case-insensitively, but the service
-    // environment is a case-sensitive dictionary. Match names the way the OS does, so a
-    // service's dotnet_startup_hooks is found and extended instead of shadowed.
-    internal static bool NamesEqual(string a, string b) =>
-        string.Equals(a, b, OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal);
+    // Environment variable names compare the way the OS does: case-insensitively on Windows.
+    internal static StringComparer NameComparer =>
+        OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal;
 
-    private static string? FindKey(IDictionary<string, string> environment, string key) =>
-        environment.ContainsKey(key) ? key : environment.Keys.FirstOrDefault(name => NamesEqual(name, key));
+    internal static bool NamesEqual(string a, string b) => NameComparer.Equals(a, b);
 
+    // A child environment built with NameComparer, so each variable has exactly one
+    // effective value before the capture hook is appended. With an ordinal dictionary,
+    // DOTNET_STARTUP_HOOKS and dotnet_startup_hooks could both reach process start on
+    // Windows, where the later one wins and can drop the hook.
+    internal static Dictionary<string, string> CreateEnvironment() => new(NameComparer);
+
+    // Lookups rely on the dictionary's comparer; see CreateEnvironment.
     private static string? Value(IDictionary<string, string> environment, string key) =>
-        FindKey(environment, key) is { } actual ? environment[actual] : Environment.GetEnvironmentVariable(key);
+        environment.TryGetValue(key, out var value) ? value : Environment.GetEnvironmentVariable(key);
 
     internal static bool IsCaptureRequested(Func<string, string?> value) =>
         (bool.TryParse(value("TYE2_TRACE_HTTP_BODIES"), out var requests) && requests) ||
@@ -32,7 +36,7 @@ internal static class HttpBodyCaptureInjection
         const string key = "DOTNET_STARTUP_HOOKS";
         var existing = Value(environment, key);
         if (!(existing ?? "").Split(Path.PathSeparator).Contains(path, StringComparer.Ordinal))
-            environment[FindKey(environment, key) ?? key] = string.IsNullOrEmpty(existing) ? path : existing + Path.PathSeparator + path;
+            environment[key] = string.IsNullOrEmpty(existing) ? path : existing + Path.PathSeparator + path;
     }
 
     internal static void Configure(IDictionary<string, string> environment, RunInfo? runInfo, bool tracingEnabled,

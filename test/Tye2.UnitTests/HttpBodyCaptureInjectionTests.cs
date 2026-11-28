@@ -145,24 +145,51 @@ public class HttpBodyCaptureInjectionTests
     [Fact]
     public void LowercaseStartupHooksAreExtendedOnWindows()
     {
-        var environment = new Dictionary<string, string>
-        {
-            ["tye2_trace_http_bodies"] = "true",
-            ["dotnet_startup_hooks"] = "existing-hook"
-        };
+        var environment = HttpBodyCaptureInjection.CreateEnvironment();
+        environment["tye2_trace_http_bodies"] = "true";
+        environment["dotnet_startup_hooks"] = "existing-hook";
         HttpBodyCaptureInjection.Configure(environment, Project(), true, AppContext.BaseDirectory, _ => { },
             _ => "capture-hook");
         if (OperatingSystem.IsWindows())
         {
             // One variable, keeping the service's spelling and its existing hook.
             Assert.Equal("existing-hook" + Path.PathSeparator + "capture-hook", environment["dotnet_startup_hooks"]);
-            Assert.False(environment.ContainsKey("DOTNET_STARTUP_HOOKS"));
+            Assert.Equal("dotnet_startup_hooks", Assert.Single(environment.Keys,
+                name => HttpBodyCaptureInjection.NamesEqual(name, "DOTNET_STARTUP_HOOKS")));
         }
         else
         {
             // Names are case-sensitive here, so lowercase variables do not enable capture.
             Assert.Equal("existing-hook", environment["dotnet_startup_hooks"]);
             Assert.False(environment.ContainsKey("DOTNET_STARTUP_HOOKS"));
+        }
+    }
+
+    [Fact]
+    public void MixedCaseOverrideKeepsCaptureHookOnEffectiveValue()
+    {
+        // An env_file sets the uppercase name, a service override the lowercase one.
+        var environment = HttpBodyCaptureInjection.CreateEnvironment();
+        environment["TYE2_TRACE_HTTP_BODIES"] = "true";
+        environment["DOTNET_STARTUP_HOOKS"] = "from-env-file";
+        environment["dotnet_startup_hooks"] = "from-override";
+        HttpBodyCaptureInjection.Configure(environment, Project(), true, AppContext.BaseDirectory, _ => { },
+            _ => "capture-hook");
+
+        // What the child process sees: on Windows, names collapse case-insensitively
+        // and the last entry wins, as ProcessStartInfo.Environment does.
+        var child = new Dictionary<string, string>(HttpBodyCaptureInjection.NameComparer);
+        foreach (var (key, value) in environment) child[key] = value;
+
+        if (OperatingSystem.IsWindows())
+        {
+            Assert.Equal("from-override" + Path.PathSeparator + "capture-hook", Assert.Single(child,
+                pair => HttpBodyCaptureInjection.NamesEqual(pair.Key, "DOTNET_STARTUP_HOOKS")).Value);
+        }
+        else
+        {
+            Assert.Equal("from-env-file" + Path.PathSeparator + "capture-hook", child["DOTNET_STARTUP_HOOKS"]);
+            Assert.Equal("from-override", child["dotnet_startup_hooks"]);
         }
     }
 

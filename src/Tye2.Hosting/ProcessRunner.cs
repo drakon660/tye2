@@ -227,12 +227,10 @@ namespace Tye2.Hosting
 
                 var hasPorts = ports.Any();
 
-                var environment = new Dictionary<string, string>
-                {
-                    // Default to development environment
-                    ["DOTNET_ENVIRONMENT"] = "Development",
-                    ["ASPNETCORE_ENVIRONMENT"] = "Development"
-                };
+                var environment = HttpBodyCaptureInjection.CreateEnvironment();
+                // Default to development environment
+                environment["DOTNET_ENVIRONMENT"] = "Development";
+                environment["ASPNETCORE_ENVIRONMENT"] = "Development";
 
                 // Set up environment variables to use the version of dotnet we're using to run
                 // this is important for tests where we're not using a globally-installed dotnet.
