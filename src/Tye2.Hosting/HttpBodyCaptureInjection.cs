@@ -11,8 +11,17 @@ namespace Tye2.Hosting;
 internal static class HttpBodyCaptureInjection
 {
     internal const string AssemblyName = "Tye2.Hosting.HttpDiagnostics";
+    // Windows treats environment variable names case-insensitively, but the service
+    // environment is a case-sensitive dictionary. Match names the way the OS does, so a
+    // service's dotnet_startup_hooks is found and extended instead of shadowed.
+    internal static bool NamesEqual(string a, string b) =>
+        string.Equals(a, b, OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal);
+
+    private static string? FindKey(IDictionary<string, string> environment, string key) =>
+        environment.ContainsKey(key) ? key : environment.Keys.FirstOrDefault(name => NamesEqual(name, key));
+
     private static string? Value(IDictionary<string, string> environment, string key) =>
-        environment.TryGetValue(key, out var value) ? value : Environment.GetEnvironmentVariable(key);
+        FindKey(environment, key) is { } actual ? environment[actual] : Environment.GetEnvironmentVariable(key);
 
     internal static bool IsCaptureRequested(Func<string, string?> value) =>
         (bool.TryParse(value("TYE2_TRACE_HTTP_BODIES"), out var requests) && requests) ||
@@ -23,7 +32,7 @@ internal static class HttpBodyCaptureInjection
         const string key = "DOTNET_STARTUP_HOOKS";
         var existing = Value(environment, key);
         if (!(existing ?? "").Split(Path.PathSeparator).Contains(path, StringComparer.Ordinal))
-            environment[key] = string.IsNullOrEmpty(existing) ? path : existing + Path.PathSeparator + path;
+            environment[FindKey(environment, key) ?? key] = string.IsNullOrEmpty(existing) ? path : existing + Path.PathSeparator + path;
     }
 
     internal static void Configure(IDictionary<string, string> environment, RunInfo? runInfo, bool tracingEnabled,

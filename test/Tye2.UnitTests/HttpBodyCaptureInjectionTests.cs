@@ -143,6 +143,30 @@ public class HttpBodyCaptureInjectionTests
     }
 
     [Fact]
+    public void LowercaseStartupHooksAreExtendedOnWindows()
+    {
+        var environment = new Dictionary<string, string>
+        {
+            ["tye2_trace_http_bodies"] = "true",
+            ["dotnet_startup_hooks"] = "existing-hook"
+        };
+        HttpBodyCaptureInjection.Configure(environment, Project(), true, AppContext.BaseDirectory, _ => { },
+            _ => "capture-hook");
+        if (OperatingSystem.IsWindows())
+        {
+            // One variable, keeping the service's spelling and its existing hook.
+            Assert.Equal("existing-hook" + Path.PathSeparator + "capture-hook", environment["dotnet_startup_hooks"]);
+            Assert.False(environment.ContainsKey("DOTNET_STARTUP_HOOKS"));
+        }
+        else
+        {
+            // Names are case-sensitive here, so lowercase variables do not enable capture.
+            Assert.Equal("existing-hook", environment["dotnet_startup_hooks"]);
+            Assert.False(environment.ContainsKey("DOTNET_STARTUP_HOOKS"));
+        }
+    }
+
+    [Fact]
     public void TamperedStagedCopyIsReplacedBeforeReuse()
     {
         WithStagingRoot((source, cache) =>

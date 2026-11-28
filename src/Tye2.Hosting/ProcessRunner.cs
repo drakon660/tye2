@@ -193,7 +193,7 @@ namespace Tye2.Hosting
         {
             if (service.Description.RunInfo is not DockerRunInfo ||
                 !HttpBodyCaptureInjection.IsCaptureRequested(name =>
-                    service.Description.Configuration.LastOrDefault(variable => variable.Name == name && variable.Value != null)?.Value
+                    service.Description.Configuration.LastOrDefault(variable => HttpBodyCaptureInjection.NamesEqual(variable.Name, name) && variable.Value != null)?.Value
                     ?? Environment.GetEnvironmentVariable(name)))
                 return;
 
