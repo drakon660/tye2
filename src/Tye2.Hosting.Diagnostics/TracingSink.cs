@@ -4,12 +4,12 @@ using System;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.Diagnostics.CodeAnalysis;
-using System.Linq;
+using System.Threading;
 using Microsoft.Diagnostics.Tracing;
 using Microsoft.Extensions.Logging;
-using OpenTelemetry.Exporter.Zipkin;
+using OpenTelemetry;
+using OpenTelemetry.Resources;
 using OpenTelemetry.Trace;
-using OpenTelemetry.Trace.Export;
 
 namespace Tye2.Hosting.Diagnostics
 {
@@ -17,6 +17,7 @@ namespace Tye2.Hosting.Diagnostics
     {
         private readonly ILogger _logger;
         private readonly DiagnosticsProvider _provider;
+        private int _unsupportedWarningLogged;
 
         public TracingSink(ILogger logger, DiagnosticsProvider provider)
         {
@@ -26,191 +27,174 @@ namespace Tye2.Hosting.Diagnostics
 
         public IDisposable Attach(EventPipeEventSource source, ReplicaInfo replicaInfo)
         {
-            var exporter = CreateSpanExporter(replicaInfo);
-            if (exporter is null)
+            var tracing = CreateTracing(replicaInfo);
+            if (tracing is null)
             {
                 return new NullDisposable();
             }
 
-            var processor = new SimpleSpanProcessor(exporter);
+            var (provider, activitySource) = tracing.Value;
             var activities = new Dictionary<string, ActivityItem>();
 
-            source.Dynamic.All += traceEvent =>
+            void HandleEvent(TraceEvent traceEvent)
             {
-                if (traceEvent.EventName == "Activity1/Start" && traceEvent.OpcodeName == "Start")
+                try
                 {
-                    var listenerEventName = (string)traceEvent.PayloadByName("EventName");
-
-                    if (traceEvent.PayloadByName("Arguments") is IDictionary<string, object>[] arguments)
+                    if (traceEvent.EventName == "Activity1/Start" && traceEvent.OpcodeName == "Start")
                     {
-                        if (TryCreateActivity(arguments, out var item))
+                        var listenerEventName = (string)traceEvent.PayloadByName("EventName");
+
+                        if (traceEvent.PayloadByName("Arguments") is IDictionary<string, object>[] arguments)
                         {
-                            string? method = null;
-                            string? path = null;
-                            string? host = null;
-                            string? pathBase = null;
-                            string? queryString = null;
-                            string? scheme = null;
+                            if (TryCreateActivity(arguments, out var item))
+                            {
+                                string? method = null;
+                                string? path = null;
+                                string? host = null;
+                                string? pathBase = null;
+                                string? queryString = null;
+                                string? scheme = null;
+
+                                foreach (var arg in arguments)
+                                {
+                                    var key = (string)arg["Key"];
+                                    var value = (string)arg["Value"];
+
+                                    if (key == "Path")
+                                    {
+                                        path = value;
+                                    }
+                                    else if (key == "Method")
+                                    {
+                                        method = value;
+                                    }
+                                    else if (key == "Host")
+                                    {
+                                        host = value;
+                                    }
+                                    else if (key == "PathBase")
+                                    {
+                                        pathBase = value;
+                                    }
+                                    else if (key == "Scheme")
+                                    {
+                                        scheme = value;
+                                    }
+                                    else if (key == "QueryString")
+                                    {
+                                        queryString = value;
+                                    }
+                                }
+
+                                item.Name = path;
+                                item.Kind = ActivityKind.Server;
+                                item.Attributes[SpanAttributeConstants.HttpUrlKey] = scheme + "://" + host + pathBase + path + queryString;
+                                item.Attributes[SpanAttributeConstants.HttpMethodKey] = method;
+                                item.Attributes[SpanAttributeConstants.HttpPathKey] = path;
+
+                                activities[item.Id] = item;
+                            }
+                        }
+                    }
+                    if (traceEvent.EventName == "Activity1/Stop" && traceEvent.OpcodeName == "Stop" )
+                    {
+                        var listenerEventName = (string)traceEvent.PayloadByName("EventName");
+
+                        if (traceEvent.PayloadByName("Arguments") is IDictionary<string, object>[] arguments)
+                        {
+                            var (activityId, duration) = GetActivityStop(arguments);
+
+                            var statusCode = 0;
 
                             foreach (var arg in arguments)
                             {
                                 var key = (string)arg["Key"];
                                 var value = (string)arg["Value"];
 
-                                if (key == "Path")
+                                if (key == "StatusCode")
                                 {
-                                    path = value;
+                                    statusCode = int.Parse(value);
+                                }
+                            }
+
+                            if (activityId != null && activities.TryGetValue(activityId, out var item))
+                            {
+                                item.Attributes[SpanAttributeConstants.HttpStatusCodeKey] = statusCode;
+
+                                item.EndTime = item.StartTime + duration;
+
+                                EmitSpan(activitySource, item);
+
+                                activities.Remove(activityId);
+                            }
+                        }
+                    }
+                    if (traceEvent.EventName == "Activity2/Start" &&traceEvent.OpcodeName == "Start" )
+                    {
+                        var listenerEventName = (string)traceEvent.PayloadByName("EventName");
+
+                        if (traceEvent.PayloadByName("Arguments") is IDictionary<string, object>[] arguments)
+                        {
+                            string? uri = null;
+                            string? method = null;
+
+                            foreach (var arg in arguments)
+                            {
+                                var key = (string)arg["Key"];
+                                var value = (string)arg["Value"];
+
+                                if (key == "RequestUri")
+                                {
+                                    uri = value;
                                 }
                                 else if (key == "Method")
                                 {
                                     method = value;
                                 }
-                                else if (key == "Host")
-                                {
-                                    host = value;
-                                }
-                                else if (key == "PathBase")
-                                {
-                                    pathBase = value;
-                                }
-                                else if (key == "Scheme")
-                                {
-                                    scheme = value;
-                                }
-                                else if (key == "QueryString")
-                                {
-                                    queryString = value;
-                                }
                             }
 
-                            item.Name = path;
-                            item.Kind = SpanKind.Server;
-                            item.Attributes[SpanAttributeConstants.HttpUrlKey] = scheme + "://" + host + pathBase + path + queryString;
-                            item.Attributes[SpanAttributeConstants.HttpMethodKey] = method;
-                            item.Attributes[SpanAttributeConstants.HttpPathKey] = path;
-
-                            activities[item.Id] = item;
-                        }
-                    }
-                }
-                if (traceEvent.EventName == "Activity1/Stop" && traceEvent.OpcodeName == "Stop" )
-                {
-                    var listenerEventName = (string)traceEvent.PayloadByName("EventName");
-
-                    if (traceEvent.PayloadByName("Arguments") is IDictionary<string, object>[] arguments)
-                    {
-                        var (activityId, duration) = GetActivityStop(arguments);
-
-                        var statusCode = 0;
-
-                        foreach (var arg in arguments)
-                        {
-                            var key = (string)arg["Key"];
-                            var value = (string)arg["Value"];
-
-                            if (key == "StatusCode")
+                            if (TryCreateActivity(arguments, out var item))
                             {
-                                statusCode = int.Parse(value);
+                                item.Name = uri;
+                                item.Kind = ActivityKind.Client;
+
+                                item.Attributes[SpanAttributeConstants.HttpUrlKey] = uri;
+                                item.Attributes[SpanAttributeConstants.HttpMethodKey] = method;
+
+                                activities[item.Id] = item;
                             }
                         }
-
-                        if (activityId != null && activities.TryGetValue(activityId, out var item))
-                        {
-                            item.Attributes[SpanAttributeConstants.HttpStatusCodeKey] = statusCode;
-
-                            item.EndTime = item.StartTime + duration;
-
-                            var spanData = new SpanData(item.Name,
-                                new SpanContext(item.TraceId, item.SpanId, ActivityTraceFlags.Recorded),
-                                item.ParentSpanId,
-                                item.Kind,
-                                item.StartTime,
-                                item.Attributes,
-                               Enumerable.Empty<Event>(),
-                               Enumerable.Empty<Link>(),
-                               null,
-                               Status.Ok,
-                               item.EndTime);
-
-                            processor.OnEnd(spanData);
-
-                            activities.Remove(activityId);
-                        }
                     }
-                }
-                if (traceEvent.EventName == "Activity2/Start" &&traceEvent.OpcodeName == "Start" )
-                {
-                    var listenerEventName = (string)traceEvent.PayloadByName("EventName");
-
-                    if (traceEvent.PayloadByName("Arguments") is IDictionary<string, object>[] arguments)
+                    if (traceEvent.EventName == "Activity2/Stop"  &&traceEvent.OpcodeName == "Stop")
                     {
-                        string? uri = null;
-                        string? method = null;
+                        var listenerEventName = (string)traceEvent.PayloadByName("EventName");
 
-                        foreach (var arg in arguments)
+                        if (traceEvent.PayloadByName("Arguments") is IDictionary<string, object>[] arguments)
                         {
-                            var key = (string)arg["Key"];
-                            var value = (string)arg["Value"];
+                            var (activityId, duration) = GetActivityStop(arguments);
 
-                            if (key == "RequestUri")
+                            if (activityId != null && activities.TryGetValue(activityId, out var item))
                             {
-                                uri = value;
+                                item.EndTime = item.StartTime + duration;
+
+                                EmitSpan(activitySource, item);
+
+                                activities.Remove(activityId);
                             }
-                            else if (key == "Method")
-                            {
-                                method = value;
-                            }
-                        }
-
-                        if (TryCreateActivity(arguments, out var item))
-                        {
-                            item.Name = uri;
-                            item.Kind = SpanKind.Client;
-
-                            item.Attributes[SpanAttributeConstants.HttpUrlKey] = uri;
-                            item.Attributes[SpanAttributeConstants.HttpMethodKey] = method;
-
-                            activities[item.Id] = item;
                         }
                     }
                 }
-                if (traceEvent.EventName == "Activity2/Stop"  &&traceEvent.OpcodeName == "Stop")
+                catch (Exception ex)
                 {
-                    var listenerEventName = (string)traceEvent.PayloadByName("EventName");
-
-                    if (traceEvent.PayloadByName("Arguments") is IDictionary<string, object>[] arguments)
-                    {
-                        var (activityId, duration) = GetActivityStop(arguments);
-
-                        if (activityId != null && activities.TryGetValue(activityId, out var item))
-                        {
-                            item.EndTime = item.StartTime + duration;
-
-                            var spanData = new SpanData(
-                                item.Name,
-                                new SpanContext(item.TraceId, item.SpanId, ActivityTraceFlags.Recorded),
-                                item.ParentSpanId,
-                                item.Kind,
-                                item.StartTime,
-                                item.Attributes,
-                               Enumerable.Empty<Event>(),
-                               Enumerable.Empty<Link>(),
-                               null,
-                               Status.Ok,
-                               item.EndTime);
-
-                            processor.OnEnd(spanData);
-
-                            activities.Remove(activityId);
-                        }
-                    }
+                    _logger.LogDebug(ex, "Failed to relay a tracing event for {Replica}", replicaInfo.Replica);
                 }
-            };
+            }
 
-            return new NullDisposable();
+            source.Dynamic.All += HandleEvent;
+            return new TracingSubscription(source, HandleEvent, activitySource, provider);
         }
 
-        private static bool TryCreateActivity(IDictionary<string, object>[] arguments, [MaybeNullWhen(false)] out ActivityItem item)
+        internal static bool TryCreateActivity(IDictionary<string, object>[] arguments, [MaybeNullWhen(false)] out ActivityItem item)
         {
             string? activityId = null;
             string? operationName = null;
@@ -284,7 +268,7 @@ namespace Tye2.Hosting.Diagnostics
             return true;
         }
 
-        private static (string? ActivityId, TimeSpan Duration) GetActivityStop(IDictionary<string, object>[] arguments)
+        internal static (string? ActivityId, TimeSpan Duration) GetActivityStop(IDictionary<string, object>[] arguments)
         {
             var activityId = (string?)null;
             var duration = default(TimeSpan);
@@ -307,26 +291,64 @@ namespace Tye2.Hosting.Diagnostics
             return (activityId, duration);
         }
 
-        private SpanExporter? CreateSpanExporter(ReplicaInfo replicaInfo)
+        internal static void EmitSpan(ActivitySource source, ActivityItem item)
         {
-            if (string.Equals(_provider.Key, "zipkin", StringComparison.OrdinalIgnoreCase) &&
-                !string.IsNullOrEmpty(_provider.Value))
+            var parent = item.ParentSpanId == default
+                ? default
+                : new ActivityContext(item.TraceId, item.ParentSpanId, ActivityTraceFlags.Recorded, isRemote: true);
+            var previous = Activity.Current;
+            Activity.Current = null;
+            try
             {
-                var zipkin = new ZipkinTraceExporter(new ZipkinTraceExporterOptions()
+                using var activity = source.CreateActivity(item.Name ?? string.Empty, item.Kind, parent,
+                    tags: item.Attributes, idFormat: ActivityIdFormat.W3C);
+                if (activity is null)
                 {
-                    ServiceName = replicaInfo.Service,
-                    Endpoint = new Uri($"{_provider.Value.TrimEnd('/')}/api/v2/spans")
-                });
+                    return;
+                }
 
-                return zipkin;
+                activity.SetStartTime(item.StartTime);
+                ActivityIdAccessor.PresetTraceId(activity, parent == default ? item.TraceId : null);
+                activity.Start();
+                ActivityIdAccessor.OverrideSpanId(activity, item.SpanId);
+                activity.SetStatus(ActivityStatusCode.Ok);
+                activity.SetEndTime(item.EndTime);
+                activity.Stop();
             }
-
-            // TODO: Support Jaegar
-            // TODO: Support ApplicationInsights
-            return null;
+            finally
+            {
+                Activity.Current = previous;
+            }
         }
 
-        private class ActivityItem
+        private (TracerProvider Provider, ActivitySource Source)? CreateTracing(ReplicaInfo replicaInfo)
+        {
+            if (!TracingSupport.IsEnabled(_provider, () =>
+            {
+                if (Interlocked.Exchange(ref _unsupportedWarningLogged, 1) == 0)
+                    _logger.LogWarning("Tracing is disabled because this runtime does not support preserving relayed Activity IDs.");
+            }))
+                return null;
+
+            var sourceName = $"Tye2.Diagnostics.{replicaInfo.Replica}";
+            // Retain the deprecated Zipkin exporter for the existing --dtrace zipkin
+            // contract. Moving to OTLP requires a separate endpoint/config migration.
+            var provider = Sdk.CreateTracerProviderBuilder()
+                .AddSource(sourceName)
+                .SetSampler(new AlwaysOnSampler())
+                .ConfigureResource(r => r.Clear().AddService(replicaInfo.Service))
+                .AddZipkinExporter(o =>
+                {
+                    // TracingSupport guarantees a configured endpoint.
+                    o.Endpoint = new Uri($"{_provider.Value!.TrimEnd('/')}/api/v2/spans");
+                    o.ExportProcessorType = ExportProcessorType.Batch;
+                    o.BatchExportProcessorOptions.ScheduledDelayMilliseconds = 1000;
+                })
+                .Build();
+            return (provider, new ActivitySource(sourceName));
+        }
+
+        internal class ActivityItem
         {
             public ActivityItem(string id)
             {
@@ -340,7 +362,7 @@ namespace Tye2.Hosting.Diagnostics
             public Dictionary<string, object?> Attributes { get; } = new Dictionary<string, object?>();
             public DateTime StartTime { get; set; }
             public DateTime EndTime { get; set; }
-            public SpanKind Kind { get; set; }
+            public ActivityKind Kind { get; set; }
 
             public ActivitySpanId ParentSpanId { get; set; }
         }
@@ -357,6 +379,36 @@ namespace Tye2.Hosting.Diagnostics
             public static readonly string HttpUrlKey = "http.url";
             public static readonly string HttpRouteKey = "http.route";
             public static readonly string HttpFlavorKey = "http.flavor";
+        }
+
+        private sealed class TracingSubscription : IDisposable
+        {
+            private readonly EventPipeEventSource _source;
+            private readonly Action<TraceEvent> _handler;
+            private readonly ActivitySource _activitySource;
+            private readonly TracerProvider _provider;
+            private int _disposed;
+
+            public TracingSubscription(EventPipeEventSource source, Action<TraceEvent> handler,
+                ActivitySource activitySource, TracerProvider provider)
+            {
+                _source = source;
+                _handler = handler;
+                _activitySource = activitySource;
+                _provider = provider;
+            }
+
+            public void Dispose()
+            {
+                if (Interlocked.Exchange(ref _disposed, 1) != 0)
+                {
+                    return;
+                }
+
+                _source.Dynamic.All -= _handler;
+                _activitySource.Dispose();
+                _provider.Dispose(); // Flush pending spans before ending the session.
+            }
         }
 
         private class NullDisposable : IDisposable

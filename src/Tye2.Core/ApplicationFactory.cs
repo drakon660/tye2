@@ -571,7 +571,7 @@ namespace Tye2.Core
 
             output.WriteDebugLine("Restoring and evaluating projects");
 
-            var projectEvaluationTargets = Path.Combine(Path.GetDirectoryName(Assembly.GetExecutingAssembly().Location)!, "ProjectEvaluation.targets");
+            var projectEvaluationTargets = Path.Combine(AppContext.BaseDirectory, "ProjectEvaluation.targets");
             var msbuildEvaluationResult = await ProcessUtil.RunAsync(
                 "dotnet",
                 $"build  --no-restore " +
