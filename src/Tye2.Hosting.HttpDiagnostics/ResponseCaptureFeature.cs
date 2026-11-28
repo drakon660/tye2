@@ -50,6 +50,15 @@ internal sealed class ResponseCaptureFeature : IHttpResponseBodyFeature
             inner.Advance(bytes);
             _memory = default;
         }
+        // The base WriteAsync copies into the buffer and advances before it checks
+        // cancellation, so a canceled write would still leave its bytes in the response.
+        // Delegate to the server's writer, which checks first, and capture only on success.
+        public override async ValueTask<FlushResult> WriteAsync(ReadOnlyMemory<byte> source, CancellationToken cancellationToken = default)
+        {
+            var result = await inner.WriteAsync(source, cancellationToken);
+            capture(source.Span);
+            return result;
+        }
         public override void CancelPendingFlush() => inner.CancelPendingFlush();
         public override void Complete(Exception? exception = null) => inner.Complete(exception);
         public override ValueTask CompleteAsync(Exception? exception = null) => inner.CompleteAsync(exception);

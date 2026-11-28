@@ -148,6 +148,33 @@ public class ResponseCaptureTests
         Assert.True(stream.CanWrite);
     }
 
+    [Fact]
+    public async Task CanceledPipeWriteNeitherWritesNorCaptures()
+    {
+        var pipe = new System.IO.Pipelines.Pipe();
+        var feature = new ResponseCaptureFeature(new PipeFeature(pipe.Writer));
+
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(async () =>
+            await feature.Writer.WriteAsync(Encoding.UTF8.GetBytes("null"), new CancellationToken(true)));
+        await feature.Writer.WriteAsync(Encoding.UTF8.GetBytes("{}"));
+        await feature.Writer.CompleteAsync();
+
+        var read = await pipe.Reader.ReadAsync();
+        Assert.Equal("{}", Encoding.UTF8.GetString(read.Buffer));
+        Assert.Equal("{}", feature.Buffer.GetText());
+    }
+
+    private sealed class PipeFeature : IHttpResponseBodyFeature
+    {
+        internal PipeFeature(System.IO.Pipelines.PipeWriter writer) => Writer = writer;
+        public Stream Stream => Stream.Null;
+        public System.IO.Pipelines.PipeWriter Writer { get; }
+        public void DisableBuffering() { }
+        public Task StartAsync(CancellationToken cancellationToken = default) => Task.CompletedTask;
+        public Task CompleteAsync() => Task.CompletedTask;
+        public Task SendFileAsync(string path, long offset, long? count, CancellationToken cancellationToken = default) => Task.CompletedTask;
+    }
+
     private sealed class ServerFeature : IHttpResponseBodyFeature
     {
         internal int Starts, Completes;
