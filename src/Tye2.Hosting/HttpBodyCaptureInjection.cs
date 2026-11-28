@@ -61,14 +61,25 @@ internal static class HttpBodyCaptureInjection
 
     // Child runtimes hold DLLs open on Windows. Never let them load from the
     // installation/publish directory: each content version gets an immutable copy.
+    //
+    // The staged DLL runs inside every child process, so the cache must not be writable by
+    // other accounts: it lives in the per-user local application data folder (private to the
+    // user on Windows, created with mode 0700 on Unix), never in a shared temp directory.
+    // An existing copy is reused only if its content hash matches the source.
     internal static string StageAssembly(string source, string? cacheRoot = null)
     {
         var bytes = File.ReadAllBytes(source);
-        var directory = Path.Combine(cacheRoot ?? Path.Combine(Path.GetTempPath(), "tye2", "http-diagnostics"),
-            Convert.ToHexString(SHA256.HashData(bytes)));
-        Directory.CreateDirectory(directory);
+        var hash = SHA256.HashData(bytes);
+        var root = cacheRoot ?? DefaultCacheRoot();
+        CreatePrivateDirectory(root);
+        var directory = Path.Combine(root, Convert.ToHexString(hash));
+        CreatePrivateDirectory(directory);
         var destination = Path.Combine(directory, AssemblyName + ".dll");
-        if (File.Exists(destination)) return destination;
+        if (File.Exists(destination))
+        {
+            if (HasHash(destination, hash)) return destination;
+            File.Delete(destination); // Corrupt or tampered copy. Throws if it is in use.
+        }
 
         // Publish atomically so simultaneous replicas cannot load a partial copy.
         var temporary = Path.Combine(directory, Guid.NewGuid().ToString("N") + ".tmp");
@@ -76,7 +87,12 @@ internal static class HttpBodyCaptureInjection
         {
             File.WriteAllBytes(temporary, bytes);
             try { File.Move(temporary, destination); }
-            catch (IOException) when (File.Exists(destination)) { /* Another launcher won the race. */ }
+            catch (IOException) when (File.Exists(destination))
+            {
+                // Another launcher won the race. Trust its copy only if the content matches.
+                if (!HasHash(destination, hash))
+                    throw new IOException($"Staged copy '{destination}' does not match its source.");
+            }
         }
         finally
         {
@@ -84,4 +100,30 @@ internal static class HttpBodyCaptureInjection
         }
         return destination;
     }
+
+    private static string DefaultCacheRoot()
+    {
+        var local = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData, Environment.SpecialFolderOption.Create);
+        if (string.IsNullOrEmpty(local))
+            throw new IOException("No per-user local application data folder is available.");
+        return Path.Combine(local, "tye2", "http-diagnostics");
+    }
+
+    private static void CreatePrivateDirectory(string path)
+    {
+        if (OperatingSystem.IsWindows())
+        {
+            Directory.CreateDirectory(path);
+            return;
+        }
+
+        const UnixFileMode ownerOnly = UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute;
+        var info = Directory.CreateDirectory(path, ownerOnly);
+        // CreateDirectory keeps the mode of a directory that already exists, so check it.
+        if ((info.UnixFileMode & ~ownerOnly) != 0 || info.LinkTarget != null)
+            throw new IOException($"'{path}' must be a private directory (mode 0700).");
+    }
+
+    private static bool HasHash(string path, byte[] expected) =>
+        SHA256.HashData(File.ReadAllBytes(path)).AsSpan().SequenceEqual(expected);
 }

@@ -143,6 +143,29 @@ public class HttpBodyCaptureInjectionTests
     }
 
     [Fact]
+    public void TamperedStagedCopyIsReplacedBeforeReuse()
+    {
+        WithStagingRoot((source, cache) =>
+        {
+            var staged = HttpBodyCaptureInjection.StageAssembly(source, cache);
+            File.WriteAllText(staged, "replaced by someone else");
+            Assert.Equal(staged, HttpBodyCaptureInjection.StageAssembly(source, cache));
+            Assert.Equal("first version", File.ReadAllText(staged));
+        });
+    }
+
+    [Fact]
+    public void DefaultCacheIsPerUserAndNotInTempDirectory()
+    {
+        var staged = HttpBodyCaptureInjection.StageAssembly(Path.Combine(AppContext.BaseDirectory, "Tye2.Hosting.HttpDiagnostics.dll"));
+        var local = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
+        Assert.StartsWith(Path.Combine(local, "tye2", "http-diagnostics"), staged);
+        if (!OperatingSystem.IsWindows())
+            Assert.Equal(UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute,
+                new DirectoryInfo(Path.GetDirectoryName(staged)!).UnixFileMode);
+    }
+
+    [Fact]
     public void StagerRestagesWhenStagedCopyIsDeleted()
     {
         WithStagingRoot((source, cache) =>
