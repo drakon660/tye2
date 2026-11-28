@@ -41,6 +41,16 @@ namespace Tye2.Hosting.Diagnostics
             {
                 try
                 {
+                    if (traceEvent.EventName == "Event")
+                    {
+                        if ((string)traceEvent.PayloadByName("SourceName") == "Tye2.HttpPayloads" &&
+                            (string)traceEvent.PayloadByName("EventName") is "RequestBody" or "ResponseBody" &&
+                            traceEvent.PayloadByName("Arguments") is IDictionary<string, object>[] payloadArguments)
+                        {
+                            ApplyBody(activities, payloadArguments, (string)traceEvent.PayloadByName("EventName") == "ResponseBody");
+                        }
+                        return;
+                    }
                     if (traceEvent.EventName == "Activity1/Start" && traceEvent.OpcodeName == "Start")
                     {
                         var listenerEventName = (string)traceEvent.PayloadByName("EventName");
@@ -269,6 +279,38 @@ namespace Tye2.Hosting.Diagnostics
             };
 
             return true;
+        }
+
+        internal static void ApplyRequestBody(IDictionary<string, ActivityItem> activities, IDictionary<string, object>[] arguments)
+            => ApplyBody(activities, arguments, false);
+
+        internal static void ApplyBody(IDictionary<string, ActivityItem> activities, IDictionary<string, object>[] arguments, bool response)
+        {
+            string? activityId = null;
+            string? body = null;
+            var truncated = false;
+            foreach (var argument in arguments)
+            {
+                switch ((string)argument["Key"])
+                {
+                    case "ActivityId": activityId = (string)argument["Value"]; break;
+                    case "RequestBody" when !response: body = (string)argument["Value"]; break;
+                    case "ResponseBody" when response: body = (string)argument["Value"]; break;
+                    case "Truncated": bool.TryParse((string)argument["Value"], out truncated); break;
+                }
+            }
+
+            if (activityId != null && body != null && activities.TryGetValue(activityId, out var item) && item.Kind == ActivityKind.Server)
+            {
+                // Bound even payloads from a different producer. These are custom tags.
+                const int limit = 4096;
+                var bytes = System.Text.Encoding.UTF8.GetBytes(body);
+                var chars = new char[limit];
+                var count = System.Text.Encoding.UTF8.GetDecoder().GetChars(bytes.AsSpan(0, Math.Min(bytes.Length, limit)), chars, flush: bytes.Length <= limit);
+                var key = response ? "http.response.body" : "http.request.body";
+                item.Attributes[key] = new string(chars, 0, count);
+                item.Attributes[key + ".truncated"] = truncated || bytes.Length > limit;
+            }
         }
 
         internal static (string? ActivityId, TimeSpan Duration) GetActivityStop(IDictionary<string, object>[] arguments)

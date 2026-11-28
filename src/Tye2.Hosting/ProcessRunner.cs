@@ -27,6 +27,8 @@ namespace Tye2.Hosting
 
         private readonly ILogger _logger;
         private readonly ProcessRunnerOptions _options;
+        private readonly System.Collections.Concurrent.ConcurrentDictionary<string, byte> _captureWarnings = new();
+        private readonly HttpDiagnosticsStager _httpDiagnosticsStager = new();
         private readonly ReplicaRegistry _replicaRegistry;
 
         private readonly BuildWatcher _watchBuilderWorker;
@@ -42,6 +44,8 @@ namespace Tye2.Hosting
 
         public async Task StartAsync(Application application)
         {
+            foreach (var service in application.Services.Values)
+                WarnIfCaptureUnsupported(service);
             await PurgeFromPreviousRun();
 
             await _watchBuilderWorker.StartAsync(application.BuildSolution, application.ContextDirectory);
@@ -181,6 +185,29 @@ namespace Tye2.Hosting
             }
         }
 
+        private void ConfigureHttpBodyCapture(IDictionary<string, string> environment, Service service) =>
+            HttpBodyCaptureInjection.Configure(environment, service.Description.RunInfo, _options.HttpBodyTracingEnabled,
+                AppContext.BaseDirectory, message => WarnHttpBodyCapture(service, message), _httpDiagnosticsStager.Stage);
+
+        internal void WarnIfCaptureUnsupported(Service service)
+        {
+            if (service.Description.RunInfo is not DockerRunInfo ||
+                !HttpBodyCaptureInjection.IsCaptureRequested(name =>
+                    service.Description.Configuration.LastOrDefault(variable => variable.Name == name && variable.Value != null)?.Value
+                    ?? Environment.GetEnvironmentVariable(name)))
+                return;
+
+            WarnHttpBodyCapture(service, _options.HttpBodyTracingEnabled
+                ? "is not supported for Docker services; skipped."
+                : "requires a configured Zipkin tracing provider; skipped.");
+        }
+
+        private void WarnHttpBodyCapture(Service service, string message)
+        {
+            if (_captureWarnings.TryAdd(service.Description.Name, 0))
+                _logger.LogWarning("HTTP body capture for {Service}: {Reason}", service.Description.Name, message);
+        }
+
         private void LaunchService(Application application, Service service)
 
         {
@@ -219,9 +246,11 @@ namespace Tye2.Hosting
 
                 application.PopulateEnvironment(service, (k, v) => environment[k] = v);
 
+                ConfigureHttpBodyCapture(environment, service);
+
                 if (_options.ShouldDebugService(serviceName))
                 {
-                    environment["DOTNET_STARTUP_HOOKS"] = typeof(Hosting.Runtime.HostingRuntimeHelpers).Assembly.Location;
+                    HttpBodyCaptureInjection.AppendHook(environment, Path.Combine(AppContext.BaseDirectory, "Tye2.Hosting.Runtime.dll"));
                 }
 
                 if (hasPorts)

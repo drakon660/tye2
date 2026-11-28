@@ -1,0 +1,191 @@
+using System;
+using System.Collections.Generic;
+using System.IO;
+using Tye2.Core;
+using Tye2.Hosting;
+using Tye2.Hosting.Model;
+using Xunit;
+
+namespace Tye2.UnitTests;
+
+public class HttpBodyCaptureInjectionTests
+{
+    private static ProjectRunInfo Project(string version = "10.0", bool aspnet = true) => new(new DotnetProjectServiceBuilder(
+        "app", new FileInfo("app.csproj"), ServiceSource.Configuration)
+    {
+        TargetFrameworkVersion = version, IsAspNet = aspnet,
+        TargetPath = Path.Combine(AppContext.BaseDirectory, "Tye2.UnitTests.dll")
+    });
+
+    private static Dictionary<string, string> EnvironmentFor(bool enabled = true) => new()
+    {
+        ["TYE2_TRACE_HTTP_BODIES"] = enabled.ToString(),
+        ["DOTNET_STARTUP_HOOKS"] = "existing-hook",
+        ["ASPNETCORE_PREVENTHOSTINGSTARTUP"] = "false",
+        ["ASPNETCORE_HOSTINGSTARTUPEXCLUDEASSEMBLIES"] = "",
+        ["ASPNETCORE_HOSTINGSTARTUPASSEMBLIES"] = "ExistingStartup"
+    };
+
+    [Theory]
+    [InlineData("10.0")]
+    [InlineData("11.0")]
+    [InlineData("v11.0")]
+    [InlineData("12.0")]
+    public void InjectionPreservesExistingSettingsAndIsIdempotent(string version)
+    {
+        var environment = EnvironmentFor();
+        var warnings = new List<string>();
+        for (var i = 0; i < 2; i++)
+            HttpBodyCaptureInjection.Configure(environment, Project(version), true, AppContext.BaseDirectory, warnings.Add);
+        Assert.Empty(warnings);
+        var source = Path.Combine(AppContext.BaseDirectory, "Tye2.Hosting.HttpDiagnostics.dll");
+        var staged = HttpBodyCaptureInjection.StageAssembly(source);
+        Assert.NotEqual(source, staged);
+        Assert.Equal(File.ReadAllBytes(source), File.ReadAllBytes(staged));
+        Assert.Equal("existing-hook" + Path.PathSeparator + staged, environment["DOTNET_STARTUP_HOOKS"]);
+        Assert.Equal("ExistingStartup", environment["ASPNETCORE_HOSTINGSTARTUPASSEMBLIES"]);
+    }
+
+    [Theory]
+    [InlineData(false, true, "10.0", true, false)]
+    [InlineData(true, false, "10.0", true, true)]
+    [InlineData(true, true, "8.0", true, true)]
+    [InlineData(true, true, "9.0", true, true)]
+    [InlineData(true, true, "", true, true)]
+    [InlineData(true, true, "invalid", true, true)]
+    [InlineData(true, true, "10.0", false, true)]
+    public void DisabledOrUnsupportedServicesAreNotInjected(bool enabled, bool tracing, string version, bool aspnet, bool warn)
+    {
+        var environment = EnvironmentFor(enabled);
+        var warnings = new List<string>();
+        HttpBodyCaptureInjection.Configure(environment, Project(version, aspnet), tracing, AppContext.BaseDirectory, warnings.Add);
+        Assert.Equal("existing-hook", environment["DOTNET_STARTUP_HOOKS"]);
+        Assert.Equal(warn ? 1 : 0, warnings.Count);
+    }
+
+    [Theory]
+    [InlineData("ASPNETCORE_PREVENTHOSTINGSTARTUP", "true")]
+    [InlineData("ASPNETCORE_PREVENTHOSTINGSTARTUP", "1")]
+    [InlineData("ASPNETCORE_HOSTINGSTARTUPEXCLUDEASSEMBLIES", "Other;Tye2.Hosting.HttpDiagnostics")]
+    public void StartupRestrictionsAreRespected(string key, string value)
+    {
+        var environment = EnvironmentFor();
+        environment[key] = value;
+        var warnings = new List<string>();
+        HttpBodyCaptureInjection.Configure(environment, Project(), true, AppContext.BaseDirectory, warnings.Add);
+        Assert.Single(warnings);
+        Assert.Equal("existing-hook", environment["DOTNET_STARTUP_HOOKS"]);
+    }
+
+    [Fact]
+    public void MissingInjectorAndExecutableServicesAreSkipped()
+    {
+        var environment = EnvironmentFor();
+        var warnings = new List<string>();
+        HttpBodyCaptureInjection.Configure(environment, Project(), true, Path.Combine(AppContext.BaseDirectory, "missing"), warnings.Add);
+        HttpBodyCaptureInjection.Configure(environment, new ExecutableRunInfo("app", ".", null), true, AppContext.BaseDirectory, warnings.Add);
+        Assert.Equal(2, warnings.Count);
+        Assert.Equal("existing-hook", environment["DOTNET_STARTUP_HOOKS"]);
+    }
+
+    [Fact]
+    public void ConcurrentStagingAndPublishWhileStagedImageIsLocked()
+    {
+        var root = Path.Combine(Path.GetTempPath(), "tye2-stage-test-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(root);
+        try
+        {
+            var source = Path.Combine(root, "published.dll");
+            var cache = Path.Combine(root, "cache");
+            File.WriteAllText(source, "first version");
+            var paths = new System.Collections.Concurrent.ConcurrentBag<string>();
+            System.Threading.Tasks.Parallel.For(0, 20, _ => paths.Add(HttpBodyCaptureInjection.StageAssembly(source, cache)));
+            var staged = Assert.Single(System.Linq.Enumerable.Distinct(paths));
+            Assert.Equal("first version", File.ReadAllText(staged));
+            using (var loadedImage = new FileStream(staged, FileMode.Open, FileAccess.Read, FileShare.Read))
+            {
+                // Simulate a child holding the staged DLL while publish replaces its source.
+                File.WriteAllText(source, "second version");
+                var next = HttpBodyCaptureInjection.StageAssembly(source, cache);
+                Assert.NotEqual(staged, next);
+                Assert.Equal("second version", File.ReadAllText(next));
+                Assert.Equal("first version", File.ReadAllText(staged));
+            }
+        }
+        finally { Directory.Delete(root, recursive: true); }
+    }
+
+    [Fact]
+    public void StagerReusesCopyWithoutReadingSource()
+    {
+        WithStagingRoot((source, cache) =>
+        {
+            var stager = new HttpDiagnosticsStager(cache);
+            var staged = stager.Stage(source);
+            // An exclusive lock makes any read of the source fail, so only the cache can answer.
+            using (new FileStream(source, FileMode.Open, FileAccess.ReadWrite, FileShare.None))
+                Assert.Equal(staged, stager.Stage(source));
+        });
+    }
+
+    [Fact]
+    public void StagerRestagesWhenSourceChanges()
+    {
+        WithStagingRoot((source, cache) =>
+        {
+            var stager = new HttpDiagnosticsStager(cache);
+            var first = stager.Stage(source);
+            File.WriteAllText(source, "second version, longer");
+            var next = stager.Stage(source);
+            Assert.NotEqual(first, next);
+            Assert.Equal("second version, longer", File.ReadAllText(next));
+        });
+    }
+
+    [Fact]
+    public void StagerRestagesWhenStagedCopyIsDeleted()
+    {
+        WithStagingRoot((source, cache) =>
+        {
+            var stager = new HttpDiagnosticsStager(cache);
+            var staged = stager.Stage(source);
+            File.Delete(staged);
+            Assert.Equal(staged, stager.Stage(source));
+            Assert.Equal("first version", File.ReadAllText(staged));
+        });
+    }
+
+    [Fact]
+    public void ConfigureUsesProvidedStager()
+    {
+        var environment = EnvironmentFor();
+        var warnings = new List<string>();
+        var staged = new List<string>();
+        HttpBodyCaptureInjection.Configure(environment, Project(), true, AppContext.BaseDirectory, warnings.Add,
+            source => { staged.Add(source); return "staged-hook"; });
+        Assert.Empty(warnings);
+        Assert.Equal(Path.Combine(AppContext.BaseDirectory, "Tye2.Hosting.HttpDiagnostics.dll"), Assert.Single(staged));
+        Assert.Equal("existing-hook" + Path.PathSeparator + "staged-hook", environment["DOTNET_STARTUP_HOOKS"]);
+    }
+
+    private static void WithStagingRoot(Action<string, string> test)
+    {
+        var root = Path.Combine(Path.GetTempPath(), "tye2-stage-test-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(root);
+        try
+        {
+            var source = Path.Combine(root, "published.dll");
+            File.WriteAllText(source, "first version");
+            test(source, Path.Combine(root, "cache"));
+        }
+        finally { Directory.Delete(root, recursive: true); }
+    }
+
+    [Theory]
+    [InlineData(null, false)]
+    [InlineData("zipkin", false)]
+    [InlineData("zipkin=http://localhost:9411", true)]
+    [InlineData("other=http://localhost", false)]
+    public void RequiresConfiguredZipkin(string? provider, bool expected) =>
+        Assert.Equal(expected, ProcessRunnerOptions.FromHostOptions(new HostOptions { DistributedTraceProvider = provider }).HttpBodyTracingEnabled);
+}

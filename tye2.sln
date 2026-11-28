@@ -31,6 +31,8 @@ Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "Tye2.Extensions.Configurati
 EndProject
 Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "Tye2.E2ETests", "test\Tye2.E2ETests\Tye2.E2ETests.csproj", "{D1761EE6-B2CC-46DC-9324-7F34B92A2CDC}"
 EndProject
+Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "Tye2.Hosting.HttpDiagnostics", "src\Tye2.Hosting.HttpDiagnostics\Tye2.Hosting.HttpDiagnostics.csproj", "{FE509A99-72CA-46DC-9BCB-3A6B64906504}"
+EndProject
 Global
 	GlobalSection(SolutionConfigurationPlatforms) = preSolution
 		Debug|Any CPU = Debug|Any CPU
@@ -185,6 +187,18 @@ Global
 		{D1761EE6-B2CC-46DC-9324-7F34B92A2CDC}.Release|x64.Build.0 = Release|Any CPU
 		{D1761EE6-B2CC-46DC-9324-7F34B92A2CDC}.Release|x86.ActiveCfg = Release|Any CPU
 		{D1761EE6-B2CC-46DC-9324-7F34B92A2CDC}.Release|x86.Build.0 = Release|Any CPU
+		{FE509A99-72CA-46DC-9BCB-3A6B64906504}.Debug|Any CPU.ActiveCfg = Debug|Any CPU
+		{FE509A99-72CA-46DC-9BCB-3A6B64906504}.Debug|Any CPU.Build.0 = Debug|Any CPU
+		{FE509A99-72CA-46DC-9BCB-3A6B64906504}.Debug|x64.ActiveCfg = Debug|Any CPU
+		{FE509A99-72CA-46DC-9BCB-3A6B64906504}.Debug|x64.Build.0 = Debug|Any CPU
+		{FE509A99-72CA-46DC-9BCB-3A6B64906504}.Debug|x86.ActiveCfg = Debug|Any CPU
+		{FE509A99-72CA-46DC-9BCB-3A6B64906504}.Debug|x86.Build.0 = Debug|Any CPU
+		{FE509A99-72CA-46DC-9BCB-3A6B64906504}.Release|Any CPU.ActiveCfg = Release|Any CPU
+		{FE509A99-72CA-46DC-9BCB-3A6B64906504}.Release|Any CPU.Build.0 = Release|Any CPU
+		{FE509A99-72CA-46DC-9BCB-3A6B64906504}.Release|x64.ActiveCfg = Release|Any CPU
+		{FE509A99-72CA-46DC-9BCB-3A6B64906504}.Release|x64.Build.0 = Release|Any CPU
+		{FE509A99-72CA-46DC-9BCB-3A6B64906504}.Release|x86.ActiveCfg = Release|Any CPU
+		{FE509A99-72CA-46DC-9BCB-3A6B64906504}.Release|x86.Build.0 = Release|Any CPU
 	EndGlobalSection
 	GlobalSection(SolutionProperties) = preSolution
 		HideSolutionNode = FALSE
@@ -202,6 +216,7 @@ Global
 		{D441DCBE-E151-467D-B17F-8C1ABA99448A} = {F19B02EB-A372-417A-B2C2-EA0D5A3C76D5}
 		{78E30827-B6ED-48C4-BFDF-9380279C26D2} = {F19B02EB-A372-417A-B2C2-EA0D5A3C76D5}
 		{D1761EE6-B2CC-46DC-9324-7F34B92A2CDC} = {F19B02EB-A372-417A-B2C2-EA0D5A3C76D5}
+		{FE509A99-72CA-46DC-9BCB-3A6B64906504} = {8C662D59-A3CB-466F-8E85-A8E6BA5E7601}
 	EndGlobalSection
 	GlobalSection(ExtensibilityGlobals) = postSolution
 		SolutionGuid = {D8002603-BB27-4500-BF86-274A8E72D302}

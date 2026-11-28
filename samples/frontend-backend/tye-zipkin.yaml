@@ -4,6 +4,16 @@ extensions:
 services:
 - name: backend
   project: backend/backend.csproj
+  env:
+    - name: TYE2_TRACE_HTTP_BODIES
+      value: 'true'
+    - name: TYE2_TRACE_HTTP_RESPONSE_BODIES
+      value: 'true'
 - name: frontend
   project: frontend/frontend.csproj
+  env:
+    - name: TYE2_TRACE_HTTP_BODIES
+      value: 'true'
+    - name: TYE2_TRACE_HTTP_RESPONSE_BODIES
+      value: 'true'
 

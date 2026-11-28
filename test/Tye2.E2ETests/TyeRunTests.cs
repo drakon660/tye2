@@ -17,6 +17,9 @@ using System.Text.Json;
 using System.Text.Json.Serialization;
 using System.Threading;
 using System.Threading.Tasks;
+using Microsoft.AspNetCore.Builder;
+using Microsoft.AspNetCore.Hosting;
+using ApplicationBuilder = Tye2.Core.ApplicationBuilder;
 using AwesomeAssertions;
 using Refit;
 using Tye2.Core;
@@ -50,6 +53,91 @@ namespace Tye2.E2ETests
             };
 
             _options.Converters.Add(new JsonStringEnumConverter(JsonNamingPolicy.CamelCase));
+        }
+
+        [Theory]
+        [InlineData(true, false, false)]
+        [InlineData(false, true, false)]
+        [InlineData(true, true, false)]
+        [InlineData(false, false, false)]
+        [InlineData(true, true, true)]
+        public async Task InjectsHttpCaptureWithoutApplicationReferences(bool capture, bool responses, bool prevent)
+        {
+            var spans = new System.Collections.Concurrent.ConcurrentBag<JsonElement>();
+            var collectorBuilder = WebApplication.CreateBuilder();
+            collectorBuilder.WebHost.UseUrls("http://127.0.0.1:0");
+            await using var collector = collectorBuilder.Build();
+            collector.MapPost("/api/v2/spans", async (Microsoft.AspNetCore.Http.HttpRequest request) =>
+            {
+                using var document = await JsonDocument.ParseAsync(request.Body);
+                foreach (var span in document.RootElement.EnumerateArray()) spans.Add(span.Clone());
+                return Microsoft.AspNetCore.Http.Results.StatusCode(202);
+            });
+            await collector.StartAsync();
+            using var directory = TempDirectory.Create();
+            var sample = GetSampleProjectDirectory("frontend-backend");
+            foreach (var name in new[] { "frontend", "backend" })
+            {
+                var destination = Path.Combine(directory.DirectoryPath, name);
+                Directory.CreateDirectory(destination);
+                foreach (var file in new DirectoryInfo(Path.Combine(sample.FullName, name)).GetFiles())
+                    file.CopyTo(Path.Combine(destination, file.Name));
+            }
+            var libraries = Path.Combine(GetSolutionRootDirectory("tye2"), "src") + Path.DirectorySeparatorChar;
+            File.WriteAllText(Path.Combine(directory.DirectoryPath, "Directory.Build.props"),
+                $"<Project><PropertyGroup><TyeLibrariesPath>{libraries}</TyeLibrariesPath></PropertyGroup></Project>");
+            var config = Path.Combine(directory.DirectoryPath, "tye.yaml");
+            var yaml = new StringBuilder("name: frontend-backend\nservices:\n");
+            foreach (var name in new[] { "frontend", "backend" })
+                yaml.AppendLine($@"- name: {name}
+  project: {name}/{name}.csproj
+  env:
+  - name: TYE2_TRACE_HTTP_BODIES
+    value: '{capture.ToString().ToLowerInvariant()}'
+  - name: TYE2_TRACE_HTTP_RESPONSE_BODIES
+    value: '{responses.ToString().ToLowerInvariant()}'
+  - name: ASPNETCORE_PREVENTHOSTINGSTARTUP
+    value: '{prevent.ToString().ToLowerInvariant()}'");
+            File.WriteAllText(config, yaml.ToString());
+            var application = await ApplicationFactory.CreateAsync(new OutputContext(_sink, Verbosity.Debug), new FileInfo(config));
+            using var client = new HttpClient(new RetryHandler(new HttpClientHandler()));
+            await RunHostingApplication(application, new HostOptions { DistributedTraceProvider = "zipkin=" + collector.Urls.Single() }, async (app, uri) =>
+            {
+                var service = new Uri(await GetServiceUrl(client, uri, "frontend"));
+                var expected = new Dictionary<string, (string Body, bool HasRequest)>();
+                foreach (var method in new[] { "GET", "POST" })
+                {
+                    await WaitUntilAsync(async () =>
+                    {
+                        var traceId = Guid.NewGuid().ToString("N");
+                        using var message = new HttpRequestMessage(new HttpMethod(method), new Uri(service,
+                            method == "GET" ? "/api/products" : "/api/orders"));
+                        message.Headers.Add("traceparent", $"00-{traceId}-1111111111111111-01");
+                        if (method == "POST") message.Content = new StringContent("{\"customerId\":\"\"}", Encoding.UTF8, "application/json");
+                        using var result = await client.SendAsync(message);
+                        Assert.Equal(method == "GET" ? HttpStatusCode.OK : HttpStatusCode.BadRequest, result.StatusCode);
+                        expected[traceId] = (await result.Content.ReadAsStringAsync(), method == "POST");
+                        return spans.Any(span => expected.ContainsKey(span.GetProperty("traceId").GetString()) &&
+                            span.GetProperty("kind").GetString() == "SERVER" &&
+                            span.GetProperty("tags").GetProperty("http.method").GetString() == method);
+                    }, TimeSpan.FromSeconds(20), TimeSpan.FromMilliseconds(300), "No sample request was exported.");
+                }
+                // Services must leave the published injector writable on Windows.
+                using (var publishTarget = new FileStream(Path.Combine(AppContext.BaseDirectory,
+                    "Tye2.Hosting.HttpDiagnostics.dll"), FileMode.Open, FileAccess.ReadWrite, FileShare.None))
+                    Assert.True(publishTarget.CanWrite);
+                foreach (var span in spans.Where(span => expected.ContainsKey(span.GetProperty("traceId").GetString()) &&
+                    span.GetProperty("kind").GetString() == "SERVER"))
+                {
+                    var value = expected[span.GetProperty("traceId").GetString()];
+                    var tags = span.GetProperty("tags");
+                    Assert.Equal(capture && !prevent && value.HasRequest, tags.TryGetProperty("http.request.body", out var captured));
+                    if (capture && !prevent && value.HasRequest) Assert.Equal("{\"customerId\":\"\"}", captured.GetString());
+                    Assert.Equal(responses && !prevent, tags.TryGetProperty("http.response.body", out var returned));
+                    if (responses && !prevent) Assert.Equal(value.Body, returned.GetString());
+                }
+            });
+            await collector.StopAsync();
         }
 
         [Fact]
