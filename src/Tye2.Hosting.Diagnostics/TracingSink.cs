@@ -354,14 +354,28 @@ namespace Tye2.Hosting.Diagnostics
             {
                 Endpoint = new Uri($"{zipkinUrl.TrimEnd('/')}/api/v2/spans"),
             });
-            processor = new BatchActivityExportProcessor(exporter, maxQueueSize: MaxQueuedSpans,
-                scheduledDelayMilliseconds: 1000);
+            var options = BatchOptions(Environment.GetEnvironmentVariable(MaxQueueSizeVariable));
+            processor = new BatchActivityExportProcessor(exporter, options.MaxQueueSize, options.ScheduledDelayMilliseconds,
+                options.ExporterTimeoutMilliseconds, options.MaxExportBatchSize);
             return Sdk.CreateTracerProviderBuilder()
                 .AddSource(sourceName)
                 .SetSampler(new AlwaysOnSampler())
                 .ConfigureResource(r => r.Clear().AddService(serviceName))
                 .AddProcessor(processor)
                 .Build();
+        }
+
+        internal const string MaxQueueSizeVariable = "OTEL_BSP_MAX_QUEUE_SIZE";
+
+        // The options constructor reads the OTEL_BSP_* variables, as AddZipkinExporter did.
+        // Tye only replaces the queue size default; an explicit OTEL_BSP_MAX_QUEUE_SIZE wins.
+        // The 1s schedule delay is kept from the previous AddZipkinExporter configuration.
+        internal static BatchExportActivityProcessorOptions BatchOptions(string? configuredQueueSize)
+        {
+            var options = new BatchExportActivityProcessorOptions { ScheduledDelayMilliseconds = 1000 };
+            if (string.IsNullOrWhiteSpace(configuredQueueSize))
+                options.MaxQueueSize = MaxQueuedSpans;
+            return options;
         }
 
         internal class ActivityItem

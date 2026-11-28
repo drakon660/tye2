@@ -51,6 +51,29 @@ public class SpanDropReporterTests
     }
 
     [Fact]
+    public void BatchOptionsKeepOpenTelemetryOverrides()
+    {
+        Assert.Equal(TracingSink.MaxQueuedSpans, TracingSink.BatchOptions(null).MaxQueueSize);
+
+        var saved = (Environment.GetEnvironmentVariable("OTEL_BSP_MAX_EXPORT_BATCH_SIZE"),
+            Environment.GetEnvironmentVariable(TracingSink.MaxQueueSizeVariable));
+        try
+        {
+            Environment.SetEnvironmentVariable("OTEL_BSP_MAX_EXPORT_BATCH_SIZE", "7");
+            Environment.SetEnvironmentVariable(TracingSink.MaxQueueSizeVariable, "100");
+            var options = TracingSink.BatchOptions("100");
+            Assert.Equal(7, options.MaxExportBatchSize);
+            Assert.Equal(100, options.MaxQueueSize);
+            Assert.Equal(1000, options.ScheduledDelayMilliseconds);
+        }
+        finally
+        {
+            Environment.SetEnvironmentVariable("OTEL_BSP_MAX_EXPORT_BATCH_SIZE", saved.Item1);
+            Environment.SetEnvironmentVariable(TracingSink.MaxQueueSizeVariable, saved.Item2);
+        }
+    }
+
+    [Fact]
     public void NoWarningWhenNothingIsDropped()
     {
         using var collector = new ManualResetEventSlim(true);
