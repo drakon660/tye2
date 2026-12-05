@@ -17,17 +17,11 @@ if ! command -v dotnet >/dev/null 2>&1; then
   exit 1
 fi
 
-if ! command -v dotnet-gitversion >/dev/null 2>&1; then
-  echo "ERROR: dotnet-gitversion not found in PATH." >&2
-  echo "Install with: dotnet tool install --global GitVersion.Tool" >&2
-  exit 1
-fi
-
 get_gitversion_var() {
   local name="$1"
   local value
 
-  if ! value="$(dotnet-gitversion /showvariable "$name")"; then
+  if ! value="$(dotnet tool run dotnet-gitversion /showvariable "$name")"; then
     echo "ERROR: GitVersion failed while resolving $name." >&2
     exit 1
   fi
@@ -41,6 +35,9 @@ get_gitversion_var() {
 }
 
 cd "$REPO_ROOT"
+
+echo "Restoring local tools..."
+dotnet tool restore
 
 echo "Restoring solution..."
 dotnet restore "tye2.sln"
