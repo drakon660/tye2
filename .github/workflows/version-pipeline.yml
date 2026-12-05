@@ -1,0 +1,92 @@
+# Builds a versioned release of the tye2 global tool and stores it as workflow artifacts.
+# Version is calculated by GitVersion (GitVersion.yml). No NuGet push here - see cd.yml for that.
+name: Version Pipeline
+
+on:
+  workflow_dispatch:
+  push:
+    tags:
+      - 'v*'
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Setup .NET
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 10.0.x
+
+      - name: Install GitVersion
+        uses: gittools/actions/gitversion/setup@v3
+        with:
+          versionSpec: "6.x"
+      - name: Determine Version
+        id: gitversion
+        uses: gittools/actions/gitversion/execute@v3
+        with:
+          useConfigFile: true
+
+      - name: Show version
+        run: |
+          echo "SemVer:              ${{ steps.gitversion.outputs.SemVer }}"
+          echo "AssemblyVersion:     ${{ steps.gitversion.outputs.AssemblySemVer }}"
+          echo "AssemblyFileVersion: ${{ steps.gitversion.outputs.AssemblySemFileVer }}"
+          echo "InformationalVer:    ${{ steps.gitversion.outputs.InformationalVersion }}"
+
+      - name: Restore dependencies
+        run: dotnet restore
+      - name: Build
+        run: |
+          dotnet build --no-restore -c Release \
+            -p:AssemblyVersion=${{ steps.gitversion.outputs.AssemblySemVer }} \
+            -p:FileVersion=${{ steps.gitversion.outputs.AssemblySemFileVer }} \
+            -p:InformationalVersion=${{ steps.gitversion.outputs.InformationalVersion }} \
+            -p:Version=${{ steps.gitversion.outputs.SemVer }}
+
+      - name: Publish
+        run: |
+          dotnet publish ./src/tye2/tye2.csproj -c Release -o ./tye2-publish --no-restore \
+            -p:AssemblyVersion=${{ steps.gitversion.outputs.AssemblySemVer }} \
+            -p:FileVersion=${{ steps.gitversion.outputs.AssemblySemFileVer }} \
+            -p:InformationalVersion=${{ steps.gitversion.outputs.InformationalVersion }} \
+            -p:Version=${{ steps.gitversion.outputs.SemVer }}
+      - name: Pack
+        run: |
+          dotnet pack ./src/tye2/tye2.csproj -c Release -o ./tye2-pack --no-restore \
+            -p:AssemblyVersion=${{ steps.gitversion.outputs.AssemblySemVer }} \
+            -p:FileVersion=${{ steps.gitversion.outputs.AssemblySemFileVer }} \
+            -p:InformationalVersion=${{ steps.gitversion.outputs.InformationalVersion }} \
+            -p:Version=${{ steps.gitversion.outputs.SemVer }}
+
+      - name: Upload published tool
+        uses: actions/upload-artifact@v4
+        with:
+          name: tye2-${{ steps.gitversion.outputs.SemVer }}
+          path: ./tye2-publish
+          if-no-files-found: error
+
+      - name: Upload nuget package
+        uses: actions/upload-artifact@v4
+        with:
+          name: tye2-nupkg-${{ steps.gitversion.outputs.SemVer }}
+          path: ./tye2-pack/*.nupkg
+          if-no-files-found: error
+
+      - name: Version summary
+        run: |
+          {
+            echo "## tye2 ${{ steps.gitversion.outputs.SemVer }}"
+            echo ""
+            echo "- Commit: \`${{ steps.gitversion.outputs.Sha }}\`"
+            echo "- Branch: ${{ github.ref_name }}"
+          } >> "$GITHUB_STEP_SUMMARY"
