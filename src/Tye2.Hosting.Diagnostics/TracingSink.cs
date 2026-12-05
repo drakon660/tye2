@@ -4,6 +4,7 @@ using System;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.Diagnostics.CodeAnalysis;
+using System.Globalization;
 using System.Threading;
 using Microsoft.Diagnostics.Tracing;
 using Microsoft.Extensions.Logging;
@@ -410,14 +411,17 @@ namespace Tye2.Hosting.Diagnostics
         internal const string MaxQueueSizeVariable = "OTEL_BSP_MAX_QUEUE_SIZE";
 
         // The options constructor reads the OTEL_BSP_* variables, as AddZipkinExporter did.
-        // Tye only replaces the queue size default; an explicit OTEL_BSP_MAX_QUEUE_SIZE wins.
+        // A valid OTEL_BSP_MAX_QUEUE_SIZE overrides Tye's queue size default.
         // The 1s schedule delay is kept from the previous AddZipkinExporter configuration.
         internal static BatchExportActivityProcessorOptions BatchOptions(string? configuredQueueSize)
         {
-            var options = new BatchExportActivityProcessorOptions { ScheduledDelayMilliseconds = 1000 };
-            if (string.IsNullOrWhiteSpace(configuredQueueSize))
-                options.MaxQueueSize = MaxQueuedSpans;
-            return options;
+            var hasValidQueueSize = int.TryParse(configuredQueueSize, NumberStyles.Integer, CultureInfo.InvariantCulture,
+                out var queueSize) && queueSize > 0;
+            return new BatchExportActivityProcessorOptions
+            {
+                MaxQueueSize = hasValidQueueSize ? queueSize : MaxQueuedSpans,
+                ScheduledDelayMilliseconds = 1000,
+            };
         }
 
         internal class ActivityItem

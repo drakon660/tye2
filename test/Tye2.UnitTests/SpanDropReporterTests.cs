@@ -50,11 +50,22 @@ public class SpanDropReporterTests
         source.Dispose();
     }
 
+    [Theory]
+    [InlineData(null)]
+    [InlineData("")]
+    [InlineData(" ")]
+    [InlineData("invalid")]
+    [InlineData("0")]
+    [InlineData("-15")]
+    [InlineData("2147483648")]
+    public void BatchOptionsUseTyeDefaultForMissingOrInvalidQueueSize(string? configuredQueueSize)
+    {
+        Assert.Equal(TracingSink.MaxQueuedSpans, TracingSink.BatchOptions(configuredQueueSize).MaxQueueSize);
+    }
+
     [Fact]
     public void BatchOptionsKeepOpenTelemetryOverrides()
     {
-        Assert.Equal(TracingSink.MaxQueuedSpans, TracingSink.BatchOptions(null).MaxQueueSize);
-
         var saved = (Environment.GetEnvironmentVariable("OTEL_BSP_MAX_EXPORT_BATCH_SIZE"),
             Environment.GetEnvironmentVariable(TracingSink.MaxQueueSizeVariable));
         try
