@@ -17,14 +17,10 @@ if errorlevel 1 (
   exit /b 1
 )
 
-where dotnet-gitversion >nul 2>nul
-if errorlevel 1 (
-  echo ERROR: dotnet-gitversion not found in PATH.
-  echo Install with: dotnet tool install --global GitVersion.Tool
-  exit /b 1
-)
-
 pushd "%REPO_ROOT%"
+
+echo Restoring local tools...
+dotnet tool restore || goto :fail
 
 echo Restoring solution...
 dotnet restore "tye2.sln" || goto :fail
@@ -52,7 +48,7 @@ set "GV_NAME=%~1"
 set "GV_TARGET=%~2"
 set "GV_TMP=%TEMP%\gitversion_%RANDOM%%RANDOM%.txt"
 
-dotnet-gitversion /showvariable %GV_NAME% > "%GV_TMP%" 2>&1
+dotnet tool run dotnet-gitversion /showvariable %GV_NAME% > "%GV_TMP%" 2>&1
 if errorlevel 1 (
   echo ERROR: GitVersion failed while resolving %GV_NAME%.
   type "%GV_TMP%"
