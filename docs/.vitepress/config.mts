@@ -46,6 +46,7 @@ export default defineConfig({
           { text: 'Distributed Tracing', link: '/recipes/distributed_tracing' },
           { text: 'Githu Actions AKS', link: '/recipes/githubactions_aks' },
           { text: 'Ingress', link: '/recipes/ingress' },
+          { text: 'Injecting code', link: '/recipes/inject_code' },
           { text: 'Logging Elastic', link: '/recipes/logging_elastic' },
           { text: 'Probes', link: '/recipes/probes' },
           
