@@ -1,5 +1,6 @@
 # Builds a versioned release of the tye2 global tool and stores it as workflow artifacts.
-# Version is calculated by GitVersion (GitVersion.yml). No NuGet push here - see cd.yml for that.
+# Version is calculated by GitVersion (GitVersion.yml). The package is pushed to GitHub Packages;
+# nuget.org publishing stays in cd.yml.
 name: Version Pipeline
 
 on:
@@ -10,6 +11,7 @@ on:
 
 permissions:
   contents: read
+  packages: write
 
 jobs:
   build:
@@ -24,7 +26,7 @@ jobs:
       - name: Setup .NET
         uses: actions/setup-dotnet@v4
         with:
-          dotnet-version: 10.0.x
+          global-json-file: global.json
 
       - name: Install GitVersion
         uses: gittools/actions/gitversion/setup@v3
@@ -81,6 +83,14 @@ jobs:
           name: tye2-nupkg-${{ steps.gitversion.outputs.SemVer }}
           path: ./tye2-pack/*.nupkg
           if-no-files-found: error
+
+      # An existing version cannot be overwritten; --skip-duplicate makes a rerun of the same version a no-op.
+      - name: Push to GitHub Packages
+        run: |
+          dotnet nuget push ./tye2-pack/*.nupkg \
+            --source https://nuget.pkg.github.com/${{ github.repository_owner }}/index.json \
+            --api-key ${{ secrets.GITHUB_TOKEN }} \
+            --skip-duplicate
 
       - name: Version summary
         run: |
