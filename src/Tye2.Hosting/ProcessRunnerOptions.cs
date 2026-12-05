@@ -12,6 +12,7 @@ namespace Tye2.Hosting
         public const int DefaultMaxRestarts = 5;
 
         public bool BuildProjects { get; set; }
+        public bool HttpBodyTracingEnabled { get; set; }
 
         public bool DebugMode { get; set; }
         public string[]? ServicesToDebug { get; set; }
@@ -33,6 +34,8 @@ namespace Tye2.Hosting
             return new ProcessRunnerOptions
             {
                 BuildProjects = !options.NoBuild,
+                HttpBodyTracingEnabled = Diagnostics.DiagnosticsProvider.TryParse(options.DistributedTraceProvider ?? "", out var tracing)
+                    && Diagnostics.TracingSupport.IsEnabled(tracing),
                 
                 DebugMode = options.Debug.Any(),
                 ServicesToDebug = options.Debug.ToArray(),

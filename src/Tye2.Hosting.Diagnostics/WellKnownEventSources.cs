@@ -19,6 +19,8 @@ namespace Tye2.Hosting.Diagnostics
 
         // This is the list of events for distributed tracing
         public const string DiagnosticFilterString =
+                "Tye2.HttpPayloads/ResponseBody@Event:-ActivityId;ResponseBody;Truncated\r\n" +
+                "Tye2.HttpPayloads/RequestBody@Event:-ActivityId;RequestBody;Truncated\r\n" +
                 "Microsoft.AspNetCore/Microsoft.AspNetCore.Hosting.HttpRequestIn.Start@Activity1Start:-" +
                     "Request.Scheme" +
                     ";Request.Host" +

@@ -26,6 +26,7 @@
 
   <ItemGroup>
     <ProjectReference Include="..\Tye2.Hosting.Diagnostics\Tye2.Hosting.Diagnostics.csproj" />
+    <ProjectReference Include="..\Tye2.Hosting.HttpDiagnostics\Tye2.Hosting.HttpDiagnostics.csproj" />
     <ProjectReference Include="..\Tye2.Core\Tye2.Core.csproj" />
     <ProjectReference Include="..\Tye2.Hosting.Runtime\Tye2.Hosting.Runtime.csproj" />
     <ProjectReference Include="..\Tye2.Proxy\Tye2.Proxy.csproj" />

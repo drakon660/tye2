@@ -27,6 +27,8 @@ namespace Tye2.Hosting
 
         private readonly ILogger _logger;
         private readonly ProcessRunnerOptions _options;
+        private readonly System.Collections.Concurrent.ConcurrentDictionary<string, byte> _captureWarnings = new();
+        private readonly HttpDiagnosticsStager _httpDiagnosticsStager = new();
         private readonly ReplicaRegistry _replicaRegistry;
 
         private readonly BuildWatcher _watchBuilderWorker;
@@ -42,6 +44,8 @@ namespace Tye2.Hosting
 
         public async Task StartAsync(Application application)
         {
+            foreach (var service in application.Services.Values)
+                WarnIfCaptureUnsupported(service);
             await PurgeFromPreviousRun();
 
             await _watchBuilderWorker.StartAsync(application.BuildSolution, application.ContextDirectory);
@@ -181,6 +185,29 @@ namespace Tye2.Hosting
             }
         }
 
+        private void ConfigureHttpBodyCapture(IDictionary<string, string> environment, Service service) =>
+            HttpBodyCaptureInjection.Configure(environment, service.Description.RunInfo, _options.HttpBodyTracingEnabled,
+                AppContext.BaseDirectory, message => WarnHttpBodyCapture(service, message), _httpDiagnosticsStager.Stage);
+
+        internal void WarnIfCaptureUnsupported(Service service)
+        {
+            if (service.Description.RunInfo is not DockerRunInfo ||
+                !HttpBodyCaptureInjection.IsCaptureRequested(name =>
+                    service.Description.Configuration.LastOrDefault(variable => HttpBodyCaptureInjection.NamesEqual(variable.Name, name) && variable.Value != null)?.Value
+                    ?? Environment.GetEnvironmentVariable(name)))
+                return;
+
+            WarnHttpBodyCapture(service, _options.HttpBodyTracingEnabled
+                ? "is not supported for Docker services; skipped."
+                : "requires a configured Zipkin tracing provider; skipped.");
+        }
+
+        private void WarnHttpBodyCapture(Service service, string message)
+        {
+            if (_captureWarnings.TryAdd(service.Description.Name, 0))
+                _logger.LogWarning("HTTP body capture for {Service}: {Reason}", service.Description.Name, message);
+        }
+
         private void LaunchService(Application application, Service service)
 
         {
@@ -200,12 +227,10 @@ namespace Tye2.Hosting
 
                 var hasPorts = ports.Any();
 
-                var environment = new Dictionary<string, string>
-                {
-                    // Default to development environment
-                    ["DOTNET_ENVIRONMENT"] = "Development",
-                    ["ASPNETCORE_ENVIRONMENT"] = "Development"
-                };
+                var environment = HttpBodyCaptureInjection.CreateEnvironment();
+                // Default to development environment
+                environment["DOTNET_ENVIRONMENT"] = "Development";
+                environment["ASPNETCORE_ENVIRONMENT"] = "Development";
 
                 // Set up environment variables to use the version of dotnet we're using to run
                 // this is important for tests where we're not using a globally-installed dotnet.
@@ -218,11 +243,7 @@ namespace Tye2.Hosting
                 }
 
                 application.PopulateEnvironment(service, (k, v) => environment[k] = v);
-
-                if (_options.ShouldDebugService(serviceName))
-                {
-                    environment["DOTNET_STARTUP_HOOKS"] = typeof(Hosting.Runtime.HostingRuntimeHelpers).Assembly.Location;
-                }
+                var configuredStartupHooks = environment.GetValueOrDefault(HttpBodyCaptureInjection.StartupHooksVariable);
 
                 if (hasPorts)
                 {
@@ -289,22 +310,12 @@ namespace Tye2.Hosting
                         status.Bindings = ports.Select(p => new ReplicaBinding() { Port = p.Port, ExternalPort = p.ExternalPort, Protocol = p.Protocol }).ToList();
                     }
 
-                    // TODO clean this up.
-                    foreach (var env in environment)
-                    {
-                        copiedArgs = copiedArgs.Replace($"%{env.Key}%", env.Value);
-                    }
-
-                    _logger.LogInformation("Launching service {ServiceName}: {ExePath} {args}", replica, path, copiedArgs);
-
                     try
                     {
-                        service.Logs.OnNext($"[{replica}]:{path} {copiedArgs}");
                         var processSpec = new ProcessSpec
                         {
                             Executable = path,
                             WorkingDirectory = workingDirectory,
-                            Arguments = copiedArgs,
                             EnvironmentVariables = environment,
                             OutputData = data =>
                             {
@@ -400,6 +411,26 @@ namespace Tye2.Hosting
                             }
                         };
 
+                        void PrepareLaunch()
+                        {
+                            HttpBodyCaptureInjection.ResetStartupHooks(environment, configuredStartupHooks);
+                            ConfigureHttpBodyCapture(environment, service);
+
+                            if (_options.ShouldDebugService(serviceName))
+                            {
+                                HttpBodyCaptureInjection.AppendHook(environment, Path.Combine(AppContext.BaseDirectory, "Tye2.Hosting.Runtime.dll"));
+                            }
+
+                            var launchArgs = copiedArgs;
+                            foreach (var env in environment)
+                            {
+                                launchArgs = launchArgs.Replace($"%{env.Key}%", env.Value);
+                            }
+                            processSpec.Arguments = launchArgs;
+                            _logger.LogInformation("Launching service {ServiceName}: {ExePath} {args}", replica, path, launchArgs);
+                            service.Logs.OnNext($"[{replica}]:{path} {launchArgs}");
+                        }
+
                         if (_options.ShouldWatchService(serviceName) && (service.Description.RunInfo is ProjectRunInfo runInfo))
                         {
                             var projectFile = runInfo.ProjectFile.FullName;
@@ -410,7 +441,7 @@ namespace Tye2.Hosting
                             environment["DOTNET_WATCH"] = "1";
 
                             await new DotNetWatcher(_logger)
-                                .WatchAsync(processSpec, fileSetFactory, replica, status.StoppingTokenSource.Token);
+                                .WatchAsync(processSpec, fileSetFactory, replica, status.StoppingTokenSource.Token, PrepareLaunch);
                         }
                         else if (_options.ShouldWatchService(serviceName) && (service.Description.RunInfo is AzureFunctionRunInfo azureFunctionRunInfo) && !string.IsNullOrEmpty(azureFunctionRunInfo.ProjectFile))
                         {
@@ -422,10 +453,11 @@ namespace Tye2.Hosting
                             environment["DOTNET_WATCH"] = "1";
 
                             await new DotNetWatcher(_logger)
-                                .WatchAsync(processSpec, fileSetFactory, replica, status.StoppingTokenSource.Token);
+                                .WatchAsync(processSpec, fileSetFactory, replica, status.StoppingTokenSource.Token, PrepareLaunch);
                         }
                         else
                         {
+                            PrepareLaunch();
                             await ProcessUtil.RunAsync(processSpec, status.StoppingTokenSource.Token, throwOnError: false);
                         }
                     }

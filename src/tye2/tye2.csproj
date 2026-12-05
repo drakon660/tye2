@@ -34,4 +34,12 @@
     <PackageReference Include="YamlDotNet" Version="16.3.0" />
   </ItemGroup>
 
+  <!-- Startup hooks must remain accessible to the child runtime on disk. -->
+  <Target Name="KeepHttpDiagnosticsOutsideBundle" BeforeTargets="_ComputeFilesToBundle">
+    <ItemGroup>
+      <ResolvedFileToPublish Update="@(ResolvedFileToPublish)" Condition="'%(Filename)' == 'Tye2.Hosting.HttpDiagnostics' Or '%(Filename)' == 'Tye2.Hosting.Runtime'">
+        <ExcludeFromSingleFile>true</ExcludeFromSingleFile>
+      </ResolvedFileToPublish>
+    </ItemGroup>
+  </Target>
 </Project>
