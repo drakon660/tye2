@@ -4,8 +4,6 @@ using System;
 using System.Diagnostics;
 using System.Threading;
 
-namespace Tye2.Hosting.Runtime;
-
 /// <summary>
 /// Startup hooks are pieces of code that will run before a users program main executes
 /// See: https://github.com/dotnet/core-setup/blob/master/Documentation/design-docs/host-startup-hook.md

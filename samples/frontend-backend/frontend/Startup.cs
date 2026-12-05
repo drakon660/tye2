@@ -35,6 +35,8 @@ namespace Frontend
         public void ConfigureServices(IServiceCollection services)
         {
             services.AddHealthChecks();
+            services.AddHttpClient("backend", client =>
+                client.BaseAddress = Configuration.GetServiceUri("backend"));
         }
 
         public void Configure(IApplicationBuilder app, IWebHostEnvironment env, ILogger<Startup> logger)
@@ -73,6 +75,8 @@ namespace Frontend
                 });
 
                 endpoints.MapHealthChecks("/healthz");
+                endpoints.MapTelemetryEndpoints(logger);
+                endpoints.MapBusinessApi(logger);
             });
         }
 

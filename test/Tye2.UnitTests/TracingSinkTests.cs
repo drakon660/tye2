@@ -147,6 +147,49 @@ public class TracingSinkTests
         Assert.Equal(TimeSpan.FromTicks(1234567), result.Duration);
     }
 
+    [Fact]
+    public void RequestBodyIsAttachedToMatchingSpanAndExported()
+    {
+        var item = CreateItem();
+        var other = new TracingSink.ActivityItem("other");
+        var activities = new Dictionary<string, TracingSink.ActivityItem> { [item.Id] = item, [other.Id] = other };
+        const string body = "{\"customerId\":\"alice\"}";
+        TracingSink.ApplyRequestBody(activities, new[] { Arg("ActivityId", item.Id), Arg("RequestBody", body), Arg("Truncated", "False") });
+        var exported = new List<Activity>();
+        using var source = new ActivitySource($"TracingSinkTests.{Guid.NewGuid()}");
+        using var provider = Sdk.CreateTracerProviderBuilder().AddSource(source.Name).AddInMemoryExporter(exported).Build();
+
+        TracingSink.EmitSpan(source, item);
+
+        var activity = Assert.Single(exported);
+        Assert.Equal(body, activity.GetTagItem("http.request.body"));
+        Assert.Equal(false, activity.GetTagItem("http.request.body.truncated"));
+        Assert.Empty(other.Attributes);
+    }
+
+    [Theory]
+    [InlineData(4096, false, false)]
+    [InlineData(4096, true, true)]
+    [InlineData(8192, false, true)]
+    public void RequestBodyIsBounded(int length, bool producerTruncated, bool expectedTruncated)
+    {
+        var item = CreateItem();
+        var activities = new Dictionary<string, TracingSink.ActivityItem> { [item.Id] = item };
+
+        TracingSink.ApplyRequestBody(activities, new[] { Arg("ActivityId", item.Id), Arg("RequestBody", new string('a', length)), Arg("Truncated", producerTruncated.ToString()) });
+
+        Assert.Equal(4096, Assert.IsType<string>(item.Attributes["http.request.body"]).Length);
+        Assert.Equal(expectedTruncated, item.Attributes["http.request.body.truncated"]);
+    }
+
+    [Fact]
+    public void UnknownRequestBodyDoesNotCreateAnOrphanSpan()
+    {
+        var activities = new Dictionary<string, TracingSink.ActivityItem>();
+        TracingSink.ApplyRequestBody(activities, new[] { Arg("ActivityId", "missing"), Arg("RequestBody", "{}") });
+        Assert.Empty(activities);
+    }
+
     private static TracingSink.ActivityItem CreateItem() => new($"00-{TraceId}-{SpanId}-01")
     {
         Name = "/orders",

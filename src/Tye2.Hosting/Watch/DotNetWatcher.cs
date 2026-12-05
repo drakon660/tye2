@@ -1,5 +1,6 @@
 // See the LICENSE file in the project root for more information.
 
+using System;
 using System.Globalization;
 using System.Threading;
 using System.Threading.Tasks;
@@ -18,8 +19,11 @@ namespace Tye2.Hosting.Watch
             _logger = logger;
         }
 
-        public async Task WatchAsync(ProcessSpec processSpec, IFileSetFactory fileSetFactory, string replica,
-            CancellationToken cancellationToken)
+        public Task WatchAsync(ProcessSpec processSpec, IFileSetFactory fileSetFactory, string replica,
+            CancellationToken cancellationToken) => WatchAsync(processSpec, fileSetFactory, replica, cancellationToken, null);
+
+        internal async Task WatchAsync(ProcessSpec processSpec, IFileSetFactory fileSetFactory, string replica,
+            CancellationToken cancellationToken, Action? prepareLaunch)
         {
             var cancelledTaskSource = new TaskCompletionSource<object>();
             cancellationToken.Register(state => ((TaskCompletionSource<object>)state!).TrySetResult(null!),
@@ -51,6 +55,7 @@ namespace Tye2.Hosting.Watch
                     currentRunCancellationSource.Token))
                 using (var fileSetWatcher = new FileSetWatcher(fileSet, _logger))
                 {
+                    prepareLaunch?.Invoke();
                     var fileSetTask = fileSetWatcher.GetChangedFileAsync(combinedCancellationSource.Token);
                     var processTask = ProcessUtil.RunAsync(processSpec, combinedCancellationSource.Token, throwOnError: false);
 

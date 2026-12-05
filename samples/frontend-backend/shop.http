@@ -1,0 +1,116 @@
+# Set this to the frontend HTTP URL shown in the Tye2 dashboard.
+@frontend = http://localhost:64064
+# Order 1000 is seeded on backend startup. Replace this with a created order ID.
+@orderId = 1000
+
+### Browse products — 200; product 3 is deliberately out of stock
+GET {{frontend}}/api/products
+
+### Query filters — 200, Coffee mug only
+GET {{frontend}}/api/products?search=mug&maxPrice=30
+
+### Invalid query value — 400 application/problem+json, field errors
+GET {{frontend}}/api/products?maxPrice=cheap
+
+### Filter and paginate orders — 200
+GET {{frontend}}/api/orders?customerId=alice&status=pending&page=1&pageSize=5
+
+### Invalid query constraints — 400 with errors for status, page and/or pageSize
+# Run separately to see both model-binding and business validation errors.
+GET {{frontend}}/api/orders?page=0&pageSize=100
+
+### Invalid order status — 400
+GET {{frontend}}/api/orders?status=shipped
+
+### Create order — 201, Location: /api/orders/{id}
+# Prices/totals are calculated by the backend. This reserves 2 notebooks.
+POST {{frontend}}/api/orders
+Content-Type: application/json
+
+{
+  "customerId": "alice",
+  "items": [
+    { "productId": 2, "quantity": 2 }
+  ],
+  "paymentMethod": "card"
+}
+
+
+### Get seeded/created order — 200
+GET {{frontend}}/api/orders/{{orderId}}
+
+### Invalid body — 400, customerId and quantity errors
+POST {{frontend}}/api/orders
+Content-Type: application/json
+
+{
+  "customerId": "",
+  "items": [
+    { "productId": 1, "quantity": 0 }
+  ]
+}
+
+### Missing items — 400
+POST {{frontend}}/api/orders
+Content-Type: application/json
+
+{ "customerId": "alice" }
+
+### Duplicate product lines — 400
+POST {{frontend}}/api/orders
+Content-Type: application/json
+
+{
+  "customerId": "alice",
+  "items": [
+    { "productId": 1, "quantity": 1 },
+    { "productId": 1, "quantity": 1 }
+  ]
+}
+
+### Malformed JSON — 400, JSON parsing error
+POST {{frontend}}/api/orders
+Content-Type: application/json
+
+{ "customerId": "alice", "items": [ }
+
+### Unsupported body format — 415
+POST {{frontend}}/api/orders
+Content-Type: text/plain
+
+customerId=alice
+
+### Unknown product — 404, Product not found
+POST {{frontend}}/api/orders
+Content-Type: application/json
+
+{
+  "customerId": "alice",
+  "items": [{ "productId": 999, "quantity": 1 }]
+}
+
+### Unknown order — 404, Order not found
+GET {{frontend}}/api/orders/999999
+
+### Out of stock — 409; no order is created
+POST {{frontend}}/api/orders
+Content-Type: application/json
+
+{
+  "customerId": "alice",
+  "items": [{ "productId": 3, "quantity": 1 }]
+}
+
+### Payment declined — 422; no order is created or stock reserved
+# Uses an in-stock product. If product 2 has sold out, cancel orders or restart.
+POST {{frontend}}/api/orders
+Content-Type: application/json
+
+{
+  "customerId": "alice",
+  "items": [{ "productId": 2, "quantity": 1 }],
+  "paymentMethod": "declined"
+}
+
+### Cancel order — 200, restores stock; repeat this request to get 409
+POST {{frontend}}/api/orders/{{orderId}}/cancel
